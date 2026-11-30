@@ -27,6 +27,12 @@ export class TaskRoute {
     this.router.use(authenticateToken);
 
     this.router.get(
+      "/overview",
+      requirePermissions("task.read"),
+      this.taskController.getOverview,
+    );
+
+    this.router.get(
       "/",
       requirePermissions("task.read"),
       validateQuery(QueryTaskDTO),

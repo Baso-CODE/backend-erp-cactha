@@ -22,6 +22,12 @@ export class ProjectRouter {
     this.router.use(authenticateToken);
 
     this.router.get(
+      "/overview",
+      requirePermissions("project.read"),
+      this.projectController.getOverview,
+    );
+
+    this.router.get(
       "/",
       requirePermissions("project.read"),
       validateQuery(QueryProjectDTO),

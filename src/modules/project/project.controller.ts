@@ -11,13 +11,33 @@ import { ProjectService } from "./project.service";
 export class ProjectController {
   constructor(private readonly projectService: ProjectService) {}
 
+  getOverview = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const actorId = (req as any).user.id;
+
+      const data = await this.projectService.getOverview(actorId);
+
+      res.status(200).json({
+        success: true,
+        message: "Project overview berhasil diambil.",
+        data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   getProjects = async (
     req: Request,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const actorId = (req as any).user.userId;
+      const actorId = (req as any).user.id;
       const query = (req as any).validatedQuery as QueryProjectDTO;
 
       const result = await this.projectService.getProjects(query, actorId);
@@ -38,7 +58,7 @@ export class ProjectController {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const actorId = (req as any).user.userId;
+      const actorId = (req as any).user.id;
       const id = getStringParam(req.params.id);
 
       const data = await this.projectService.getProjectById(id, actorId);
@@ -59,7 +79,7 @@ export class ProjectController {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const actorId = (req as any).user.userId;
+      const actorId = (req as any).user.id;
       const payload = req.body as CreateProjectDTO;
 
       const data = await this.projectService.createProject(payload, actorId);
@@ -80,7 +100,7 @@ export class ProjectController {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const actorId = (req as any).user.userId;
+      const actorId = (req as any).user.id;
       const id = getStringParam(req.params.id);
       const payload = req.body as UpdateProjectDTO;
 
@@ -106,7 +126,7 @@ export class ProjectController {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const actorId = (req as any).user.userId;
+      const actorId = (req as any).user.id;
       const id = getStringParam(req.params.id);
 
       const result = await this.projectService.deleteProject(id, actorId);
