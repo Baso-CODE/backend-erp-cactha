@@ -233,6 +233,61 @@ export class TaskService {
     return task;
   }
 
+  private async assertProjectTaskScope(
+    actorId: string,
+    projectManagerId: string,
+    permission: string,
+  ): Promise<void> {
+    const scope = await this.accessScopeService.getPermissionScope(
+      actorId,
+      permission,
+    );
+
+    switch (scope) {
+      case AccessScope.ALL:
+        return;
+
+      case AccessScope.OWN:
+      case AccessScope.PROJECT:
+        if (projectManagerId === actorId) {
+          return;
+        }
+        break;
+
+      case AccessScope.TEAM: {
+        const teamMemberIds =
+          await this.accessScopeService.getTeamMemberIds(actorId);
+
+        if (teamMemberIds.includes(projectManagerId)) {
+          return;
+        }
+        break;
+      }
+    }
+
+    throw new ApiError(
+      "Anda tidak memiliki akses untuk melakukan aksi ini pada project tersebut",
+      403,
+    );
+  }
+
+  private normalizeTaskTitle(value: unknown): string {
+    if (typeof value !== "string") {
+      throw new ApiError("Judul task wajib diisi", 400);
+    }
+
+    const title = value.trim();
+
+    if (title.length < 2 || title.length > 200) {
+      throw new ApiError(
+        "Judul task harus memiliki 2 hingga 200 karakter",
+        400,
+      );
+    }
+
+    return title;
+  }
+
   private validateDates(startDate?: Date | null, dueDate?: Date | null) {
     if (startDate && dueDate && dueDate < startDate) {
       throw new ApiError("Due date tidak boleh sebelum start date", 400);
@@ -363,20 +418,110 @@ export class TaskService {
     return parent;
   }
 
+  private async lockTaskProject(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+  ) {
+    const projects = await tx.$queryRaw<
+      { id: string; projectManagerId: string }[]
+    >`
+    SELECT "id", "projectManagerId"
+    FROM "Project"
+    WHERE "id" = ${projectId}
+    FOR UPDATE
+  `;
+
+    const project = projects[0];
+
+    if (!project) {
+      throw new ApiError("Project tidak ditemukan", 404);
+    }
+
+    return project;
+  }
+
+  private async assertTaskUnchanged(
+    tx: Prisma.TransactionClient,
+    task: {
+      id: string;
+      projectId: string;
+      updatedAt: Date;
+    },
+  ) {
+    const current = await tx.task.findUnique({
+      where: {
+        id: task.id,
+      },
+      select: {
+        projectId: true,
+        updatedAt: true,
+      },
+    });
+
+    if (
+      !current ||
+      current.projectId !== task.projectId ||
+      current.updatedAt.getTime() !== task.updatedAt.getTime()
+    ) {
+      throw new ApiError(
+        "Task telah berubah. Muat ulang data dan coba kembali.",
+        409,
+      );
+    }
+  }
+
+  private async getNextTaskPosition(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+    status: TaskStatus,
+    excludeTaskId?: string,
+  ): Promise<number> {
+    const lastTask = await tx.task.findFirst({
+      where: {
+        projectId,
+        status,
+
+        ...(excludeTaskId && {
+          id: {
+            not: excludeTaskId,
+          },
+        }),
+      },
+
+      orderBy: [{ position: "desc" }, { id: "desc" }],
+
+      select: {
+        position: true,
+      },
+    });
+
+    const lastPosition = lastTask?.position ?? 0;
+    const nextPosition = lastPosition + 1024;
+
+    if (!Number.isFinite(nextPosition) || nextPosition <= lastPosition) {
+      throw new ApiError("Posisi task perlu dinormalisasi.", 409);
+    }
+
+    return nextPosition;
+  }
+
   private buildTaskOrderBy(
     sortBy: TaskSortBy,
     sortOrder: SortOrder,
   ): Prisma.TaskOrderByWithRelationInput[] {
     switch (sortBy) {
       case TaskSortBy.DUE_DATE:
-        return [{ dueDate: sortOrder }, { createdAt: "desc" }];
+        return [{ dueDate: sortOrder }, { createdAt: "desc" }, { id: "asc" }];
 
       case TaskSortBy.POSITION:
-        return [{ position: sortOrder }, { createdAt: "asc" }];
+        return [{ position: sortOrder }, { createdAt: "asc" }, { id: "asc" }];
+
+      case TaskSortBy.PRIORITY:
+        return [{ priority: sortOrder }, { id: "asc" }];
 
       case TaskSortBy.CREATED_AT:
       default:
-        return [{ createdAt: sortOrder }];
+        return [{ createdAt: sortOrder }, { id: "asc" }];
     }
   }
 
@@ -693,16 +838,15 @@ export class TaskService {
   }
 
   async create(actorId: string, dto: CreateTaskDTO) {
+    const title = this.normalizeTaskTitle(dto.title);
+
     const project = await this.validateProject(dto.projectId);
 
-    const scope = await this.accessScopeService.getPermissionScope(
+    await this.assertProjectTaskScope(
       actorId,
+      project.projectManagerId,
       "task.create",
     );
-
-    if (scope === AccessScope.OWN && project.projectManagerId !== actorId) {
-      throw new ApiError("Anda tidak dapat membuat task pada project ini", 403);
-    }
 
     if (dto.workflowInstanceId) {
       await this.validateWorkflowInstance(
@@ -715,8 +859,9 @@ export class TaskService {
       await this.validateAssignee(dto.assigneeId);
 
       if (dto.assigneeId !== actorId) {
-        await this.accessScopeService.getPermissionScope(
+        await this.assertProjectTaskScope(
           actorId,
+          project.projectManagerId,
           "task.assign",
         );
       }
@@ -729,6 +874,12 @@ export class TaskService {
     this.validateDates(dto.startDate, dto.dueDate);
 
     return this.prisma.$transaction(async (tx) => {
+      const lockedProject = await this.lockTaskProject(tx, dto.projectId);
+
+      if (lockedProject.projectManagerId !== project.projectManagerId) {
+        throw new ApiError("Project telah berubah. Silakan coba kembali.", 409);
+      }
+
       const counter = await tx.counter.upsert({
         where: {
           key: "TASK",
@@ -746,25 +897,16 @@ export class TaskService {
 
       const taskCode = `TASK-${String(counter.value).padStart(6, "0")}`;
 
-      const lastTask = await tx.task.findFirst({
-        where: {
-          projectId: dto.projectId,
-          status: dto.status ?? TaskStatus.TODO,
-        },
-        orderBy: {
-          position: "desc",
-        },
-        select: {
-          position: true,
-        },
-      });
-
-      const position = (lastTask?.position ?? 0) + 1024;
+      const position = await this.getNextTaskPosition(
+        tx,
+        dto.projectId,
+        dto.status ?? TaskStatus.TODO,
+      );
 
       const task = await tx.task.create({
         data: {
           taskCode,
-          title: dto.title.trim(),
+          title,
           description: dto.description?.trim() || null,
           projectId: dto.projectId,
           workflowInstanceId: dto.workflowInstanceId ?? null,
@@ -819,7 +961,14 @@ export class TaskService {
 
   async update(id: string, actorId: string, dto: UpdateTaskDTO) {
     const task = await this.getAccessibleTask(id, actorId, "task.update");
-
+    if (dto.position !== undefined && dto.position !== task.position) {
+      throw new ApiError(
+        "Gunakan endpoint move untuk mengubah posisi task.",
+        400,
+      );
+    }
+    const normalizedTitle =
+      dto.title !== undefined ? this.normalizeTaskTitle(dto.title) : undefined;
     if (
       dto.workflowInstanceId !== undefined &&
       dto.workflowInstanceId !== null
@@ -831,7 +980,7 @@ export class TaskService {
     }
 
     if (dto.assigneeId !== undefined && dto.assigneeId !== task.assigneeId) {
-      await this.accessScopeService.getPermissionScope(actorId, "task.assign");
+      await this.getAccessibleTask(id, actorId, "task.assign");
 
       if (dto.assigneeId !== null) {
         await this.validateAssignee(dto.assigneeId);
@@ -848,13 +997,29 @@ export class TaskService {
     );
 
     return this.prisma.$transaction(async (tx) => {
+      await this.lockTaskProject(tx, task.projectId);
+
+      await this.assertTaskUnchanged(tx, task);
+
+      const statusChanged =
+        dto.status !== undefined && dto.status !== task.status;
+
+      const nextPosition = statusChanged
+        ? await this.getNextTaskPosition(
+            tx,
+            task.projectId,
+            dto.status!,
+            task.id,
+          )
+        : task.position;
+
       const updated = await tx.task.update({
         where: {
           id,
         },
         data: {
-          ...(dto.title !== undefined && {
-            title: dto.title.trim(),
+          ...(normalizedTitle !== undefined && {
+            title: normalizedTitle,
           }),
           ...(dto.description !== undefined && {
             description: dto.description.trim() || null,
@@ -874,8 +1039,8 @@ export class TaskService {
           ...(dto.status !== undefined && {
             status: dto.status,
           }),
-          ...(dto.position !== undefined && {
-            position: dto.position,
+          ...(statusChanged && {
+            position: nextPosition,
           }),
           ...(dto.startDate !== undefined && {
             startDate: dto.startDate,
@@ -978,6 +1143,79 @@ export class TaskService {
     });
   }
 
+  private async calculateMovePosition(
+    tx: Prisma.TransactionClient,
+    tasks: {
+      id: string;
+      position: number;
+    }[],
+    insertIndex: number,
+  ): Promise<number> {
+    const calculate = () => {
+      const before = tasks[insertIndex - 1];
+      const after = tasks[insertIndex];
+
+      if (before && after) {
+        return before.position + (after.position - before.position) / 2;
+      }
+
+      if (before) {
+        return before.position + 1024;
+      }
+
+      if (after) {
+        return after.position - 1024;
+      }
+
+      return 1024;
+    };
+
+    const isValid = (position: number) => {
+      const before = tasks[insertIndex - 1];
+      const after = tasks[insertIndex];
+
+      return (
+        Number.isFinite(position) &&
+        (!before || position - before.position > 0.000001) &&
+        (!after || after.position - position > 0.000001)
+      );
+    };
+
+    let position = calculate();
+
+    if (isValid(position)) {
+      return position;
+    }
+
+    // Rebalance ketika jarak antar-position
+    // terlalu kecil atau terdapat posisi identik.
+    for (let index = 0; index < tasks.length; index++) {
+      const nextPosition = (index + 1) * 1024;
+
+      if (tasks[index].position !== nextPosition) {
+        await tx.task.update({
+          where: {
+            id: tasks[index].id,
+          },
+
+          data: {
+            position: nextPosition,
+          },
+        });
+
+        tasks[index].position = nextPosition;
+      }
+    }
+
+    position = calculate();
+
+    if (!isValid(position)) {
+      throw new ApiError("Gagal menghitung posisi task.", 409);
+    }
+
+    return position;
+  }
+
   async move(id: string, actorId: string, dto: MoveTaskDTO) {
     const currentTask = await this.getAccessibleTask(
       id,
@@ -985,144 +1223,142 @@ export class TaskService {
       "task.manage",
     );
 
+    const readWhere = await this.buildAccessWhere(actorId, "task.read");
+
+    const manageWhere = await this.buildAccessWhere(actorId, "task.manage");
+
     if (dto.beforeTaskId === id || dto.afterTaskId === id) {
       throw new ApiError(
-        "Task tidak dapat dijadikan referensi posisi dirinya sendiri",
+        "Task tidak dapat menjadi referensi dirinya sendiri",
         400,
       );
     }
 
-    const [beforeTask, afterTask] = await Promise.all([
-      dto.beforeTaskId
-        ? this.prisma.task.findUnique({
-            where: {
-              id: dto.beforeTaskId,
-            },
-            select: {
-              id: true,
-              projectId: true,
-              status: true,
-              position: true,
-            },
-          })
-        : null,
-
-      dto.afterTaskId
-        ? this.prisma.task.findUnique({
-            where: {
-              id: dto.afterTaskId,
-            },
-            select: {
-              id: true,
-              projectId: true,
-              status: true,
-              position: true,
-            },
-          })
-        : null,
-    ]);
-
-    for (const referenceTask of [beforeTask, afterTask]) {
-      if (!referenceTask) continue;
-
-      if (referenceTask.projectId !== currentTask.projectId) {
-        throw new ApiError(
-          "Task referensi harus berasal dari project yang sama",
-          400,
-        );
-      }
-
-      if (referenceTask.status !== dto.status) {
-        throw new ApiError(
-          "Task referensi harus berada pada status tujuan yang sama",
-          400,
-        );
-      }
-    }
-
-    if (beforeTask && afterTask && beforeTask.position >= afterTask.position) {
-      throw new ApiError("Urutan beforeTask dan afterTask tidak valid", 400);
-    }
-
-    let position: number;
-
-    if (beforeTask && afterTask) {
-      position = (beforeTask.position + afterTask.position) / 2;
-    } else if (beforeTask) {
-      const nextTask = await this.prisma.task.findFirst({
-        where: {
-          projectId: currentTask.projectId,
-          status: dto.status,
-          id: {
-            not: id,
-          },
-          position: {
-            gt: beforeTask.position,
-          },
-        },
-        orderBy: {
-          position: "asc",
-        },
-        select: {
-          position: true,
-        },
-      });
-
-      position = nextTask
-        ? (beforeTask.position + nextTask.position) / 2
-        : beforeTask.position + 1024;
-    } else if (afterTask) {
-      const previousTask = await this.prisma.task.findFirst({
-        where: {
-          projectId: currentTask.projectId,
-          status: dto.status,
-          id: {
-            not: id,
-          },
-          position: {
-            lt: afterTask.position,
-          },
-        },
-        orderBy: {
-          position: "desc",
-        },
-        select: {
-          position: true,
-        },
-      });
-
-      position = previousTask
-        ? (previousTask.position + afterTask.position) / 2
-        : afterTask.position - 1024;
-    } else {
-      const lastTask = await this.prisma.task.findFirst({
-        where: {
-          projectId: currentTask.projectId,
-          status: dto.status,
-          id: {
-            not: id,
-          },
-        },
-        orderBy: {
-          position: "desc",
-        },
-        select: {
-          position: true,
-        },
-      });
-
-      position = (lastTask?.position ?? 0) + 1024;
+    if (dto.beforeTaskId && dto.beforeTaskId === dto.afterTaskId) {
+      throw new ApiError("Referensi posisi task tidak valid", 400);
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await this.lockTaskProject(tx, currentTask.projectId);
+
+      await this.assertTaskUnchanged(tx, currentTask);
+
+      const source = await tx.task.findFirst({
+        where: {
+          AND: [readWhere, manageWhere, { id }],
+        },
+        include: taskInclude,
+      });
+
+      if (!source) {
+        throw new ApiError(
+          "Task tidak ditemukan atau tidak dapat diakses",
+          404,
+        );
+      }
+
+      const references = [dto.beforeTaskId, dto.afterTaskId].filter(
+        (value): value is string => Boolean(value),
+      );
+
+      if (references.length > 0) {
+        const validReferences = await tx.task.findMany({
+          where: {
+            AND: [
+              readWhere,
+              {
+                id: {
+                  in: references,
+                },
+                projectId: source.projectId,
+                status: dto.status,
+              },
+            ],
+          },
+
+          select: {
+            id: true,
+          },
+        });
+
+        if (validReferences.length !== references.length) {
+          throw new ApiError(
+            "Referensi task tidak valid atau tidak dapat diakses",
+            400,
+          );
+        }
+      }
+
+      // Ambil seluruh posisi aktual di database.
+      // Bukan hanya task pada halaman frontend.
+      const targetTasks = await tx.task.findMany({
+        where: {
+          projectId: source.projectId,
+          status: dto.status,
+          id: {
+            not: id,
+          },
+        },
+
+        orderBy: [{ position: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+
+        select: {
+          id: true,
+          position: true,
+        },
+      });
+
+      let insertIndex = targetTasks.length;
+
+      const beforeIndex = dto.beforeTaskId
+        ? targetTasks.findIndex((task) => task.id === dto.beforeTaskId)
+        : -1;
+
+      const afterIndex = dto.afterTaskId
+        ? targetTasks.findIndex((task) => task.id === dto.afterTaskId)
+        : -1;
+
+      if (
+        (dto.beforeTaskId && beforeIndex === -1) ||
+        (dto.afterTaskId && afterIndex === -1)
+      ) {
+        throw new ApiError(
+          "Posisi referensi telah berubah. Muat ulang Board.",
+          409,
+        );
+      }
+
+      if (dto.beforeTaskId && dto.afterTaskId) {
+        if (beforeIndex + 1 !== afterIndex) {
+          throw new ApiError(
+            "Urutan task telah berubah. Muat ulang Board.",
+            409,
+          );
+        }
+
+        insertIndex = afterIndex;
+      } else if (dto.beforeTaskId) {
+        insertIndex = beforeIndex + 1;
+      } else if (dto.afterTaskId) {
+        insertIndex = afterIndex;
+      }
+
+      const position = await this.calculateMovePosition(
+        tx,
+        targetTasks,
+        insertIndex,
+      );
+
       const task = await tx.task.update({
         where: {
           id,
         },
+
         data: {
           status: dto.status,
           position,
         },
+
         include: taskInclude,
       });
 
@@ -1132,9 +1368,10 @@ export class TaskService {
           action: "MOVE",
           entity: "Task",
           entityId: task.id,
+
           details: {
-            fromStatus: currentTask.status,
-            toStatus: dto.status,
+            fromStatus: source.status,
+            toStatus: task.status,
             beforeTaskId: dto.beforeTaskId ?? null,
             afterTaskId: dto.afterTaskId ?? null,
             position,
@@ -1143,7 +1380,7 @@ export class TaskService {
       });
 
       if (
-        task.status !== currentTask.status &&
+        task.status !== source.status &&
         task.assigneeId &&
         task.assigneeId !== actorId
       ) {
@@ -1152,13 +1389,14 @@ export class TaskService {
             recipientId: task.assigneeId,
             type: "TASK_STATUS_CHANGED",
             title: "Status task berubah",
-            message: `${task.taskCode} berubah dari ${currentTask.status} menjadi ${task.status}`,
+            message: `${task.taskCode} berubah dari ${source.status} menjadi ${task.status}`,
             entity: "Task",
             entityId: task.id,
             actionUrl: "/internal/tasks",
+
             metadata: {
               taskCode: task.taskCode,
-              fromStatus: currentTask.status,
+              fromStatus: source.status,
               toStatus: task.status,
             },
           },
@@ -1232,6 +1470,21 @@ export class TaskService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await this.lockTaskProject(tx, task.projectId);
+      await this.assertTaskUnchanged(tx, task);
+
+      const subtaskCount = await tx.task.count({
+        where: {
+          parentTaskId: id,
+        },
+      });
+
+      if (subtaskCount > 0) {
+        throw new ApiError(
+          "Task yang masih memiliki subtask tidak dapat dihapus",
+          400,
+        );
+      }
       await tx.auditLog.create({
         data: {
           userId: actorId,
