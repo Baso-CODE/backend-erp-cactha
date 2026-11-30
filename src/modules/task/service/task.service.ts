@@ -1,6 +1,7 @@
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
 import { inject, injectable } from "tsyringe";
 import { AccessScopeService } from "../../../helpers/access-scope.service";
+import { getDashboardDateRange } from "../../../helpers/dashboard-date.helper";
 import { ApiError } from "../../../utils/api-error";
 import { NotificationService } from "../../notification/notification.service";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -379,6 +380,192 @@ export class TaskService {
     }
   }
 
+  async getOverview(actorId: string) {
+    const accessWhere = await this.buildAccessWhere(actorId, "task.read");
+
+    const { todayStart, upcomingEnd, timezone } = getDashboardDateRange();
+
+    const openWhere: Prisma.TaskWhereInput = {
+      AND: [
+        accessWhere,
+        {
+          status: {
+            not: TaskStatus.COMPLETED,
+          },
+        },
+      ],
+    };
+
+    const overdueWhere: Prisma.TaskWhereInput = {
+      AND: [
+        openWhere,
+        {
+          dueDate: {
+            lt: todayStart,
+          },
+        },
+      ],
+    };
+
+    const upcomingWhere: Prisma.TaskWhereInput = {
+      AND: [
+        openWhere,
+        {
+          dueDate: {
+            gte: todayStart,
+            lt: upcomingEnd,
+          },
+        },
+      ],
+    };
+
+    const myTasksWhere: Prisma.TaskWhereInput = {
+      AND: [
+        openWhere,
+        {
+          assigneeId: actorId,
+        },
+      ],
+    };
+
+    const overviewSelect = {
+      id: true,
+      taskCode: true,
+      title: true,
+      status: true,
+      priority: true,
+      dueDate: true,
+      createdAt: true,
+
+      project: {
+        select: {
+          id: true,
+          name: true,
+          projectCode: true,
+        },
+      },
+
+      assignee: {
+        select: {
+          id: true,
+          name: true,
+        },
+      },
+    } satisfies Prisma.TaskSelect;
+
+    const groupedQuery = this.prisma.task.groupBy({
+      by: ["status"],
+      where: accessWhere,
+      orderBy: {
+        status: "asc",
+      },
+      _count: {
+        _all: true,
+      },
+    });
+
+    const [
+      grouped,
+      recentTasks,
+      overdueCount,
+      upcomingCount,
+      upcomingTasks,
+      myTasksCount,
+      myTasks,
+    ] = await this.prisma.$transaction(
+      [
+        groupedQuery,
+
+        this.prisma.task.findMany({
+          where: accessWhere,
+          select: overviewSelect,
+          orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+          take: 5,
+        }),
+
+        this.prisma.task.count({
+          where: overdueWhere,
+        }),
+
+        this.prisma.task.count({
+          where: upcomingWhere,
+        }),
+
+        this.prisma.task.findMany({
+          where: upcomingWhere,
+          select: overviewSelect,
+          orderBy: [{ dueDate: "asc" }, { id: "asc" }],
+          take: 5,
+        }),
+
+        this.prisma.task.count({
+          where: myTasksWhere,
+        }),
+
+        this.prisma.task.findMany({
+          where: myTasksWhere,
+          select: overviewSelect,
+          orderBy: [
+            {
+              dueDate: {
+                sort: "asc",
+                nulls: "last",
+              },
+            },
+            { createdAt: "desc" },
+            { id: "asc" },
+          ],
+          take: 5,
+        }),
+      ],
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+      },
+    );
+
+    const counts: Record<TaskStatus, number> = {
+      TODO: 0,
+      IN_PROGRESS: 0,
+      REVIEW: 0,
+      BLOCKED: 0,
+      COMPLETED: 0,
+    };
+
+    for (const item of grouped) {
+      counts[item.status] = item._count._all;
+    }
+
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+
+    const openCount = total - counts.COMPLETED;
+
+    return {
+      timezone,
+
+      summary: {
+        total,
+        openCount,
+        completedCount: counts.COMPLETED,
+        blockedCount: counts.BLOCKED,
+        overdueCount,
+        upcomingCount,
+        myTasksCount,
+        completionRate:
+          total > 0 ? Math.round((counts.COMPLETED / total) * 100) : null,
+      },
+
+      counts,
+      recentTasks,
+      upcomingTasks,
+      myTasks,
+
+      period: {
+        todayStart,
+        upcomingEndExclusive: upcomingEnd,
+      },
+    };
+  }
+
   async getAll(actorId: string, query: QueryTaskDTO) {
     const {
       search,
@@ -397,7 +584,7 @@ export class TaskService {
     const accessWhere = await this.buildAccessWhere(actorId, "task.read");
 
     const where: Prisma.TaskWhereInput = {
-      ...accessWhere,
+      AND: [accessWhere],
 
       ...(projectId && {
         projectId,

@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { injectable } from "tsyringe";
 
 import { AccessScopeService } from "../../helpers/access-scope.service";
+import { getDashboardDateRange } from "../../helpers/dashboard-date.helper";
 import { ApiError } from "../../utils/api-error";
 import { PrismaService } from "../prisma/prisma.service";
 import { UserEligibilityService } from "../rbac/user-eligibility.service";
@@ -206,6 +207,145 @@ export class ProjectService {
     return `PROJECT-${String(counter.value).padStart(6, "0")}`;
   }
 
+  async getOverview(actorId: string) {
+    const accessWhere = await this.getAccessWhere(actorId, "project.read");
+
+    const { todayStart, upcomingEnd, timezone } = getDashboardDateRange();
+
+    const activeWhere: Prisma.ProjectWhereInput = {
+      AND: [
+        accessWhere,
+        {
+          status: {
+            notIn: ["DRAFT", "COMPLETED", "CANCELLED"],
+          },
+        },
+      ],
+    };
+
+    const overdueWhere: Prisma.ProjectWhereInput = {
+      AND: [
+        activeWhere,
+        {
+          targetEndDate: {
+            lt: todayStart,
+          },
+        },
+      ],
+    };
+
+    const upcomingWhere: Prisma.ProjectWhereInput = {
+      AND: [
+        activeWhere,
+        {
+          targetEndDate: {
+            gte: todayStart,
+            lt: upcomingEnd,
+          },
+        },
+      ],
+    };
+
+    const [
+      total,
+      activeCount,
+      overdueCount,
+      upcomingCount,
+      onHoldCount,
+      attentionProjects,
+    ] = await this.prisma.$transaction(
+      [
+        this.prisma.project.count({
+          where: accessWhere,
+        }),
+
+        this.prisma.project.count({
+          where: activeWhere,
+        }),
+
+        this.prisma.project.count({
+          where: overdueWhere,
+        }),
+
+        this.prisma.project.count({
+          where: upcomingWhere,
+        }),
+
+        this.prisma.project.count({
+          where: {
+            AND: [
+              activeWhere,
+              {
+                status: "ON_HOLD",
+              },
+            ],
+          },
+        }),
+
+        this.prisma.project.findMany({
+          where: {
+            AND: [
+              activeWhere,
+              {
+                targetEndDate: {
+                  lt: upcomingEnd,
+                },
+              },
+            ],
+          },
+
+          select: {
+            id: true,
+            projectCode: true,
+            name: true,
+            status: true,
+            targetEndDate: true,
+
+            client: {
+              select: {
+                id: true,
+                companyName: true,
+              },
+            },
+
+            projectManager: {
+              select: {
+                id: true,
+                name: true,
+              },
+            },
+          },
+
+          orderBy: [{ targetEndDate: "asc" }, { id: "asc" }],
+
+          take: 5,
+        }),
+      ],
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+      },
+    );
+
+    return {
+      timezone,
+
+      summary: {
+        total,
+        activeCount,
+        overdueCount,
+        upcomingCount,
+        onHoldCount,
+      },
+
+      attentionProjects,
+
+      period: {
+        todayStart,
+        upcomingEndExclusive: upcomingEnd,
+      },
+    };
+  }
+
   async getProjects(query: QueryProjectDTO, actorId: string) {
     const accessWhere = await this.getAccessWhere(actorId, "project.read");
 
@@ -214,7 +354,7 @@ export class ProjectService {
     const skip = (page - 1) * limit;
 
     const where: Prisma.ProjectWhereInput = {
-      ...accessWhere,
+      AND: [accessWhere],
     };
 
     if (query.search) {
