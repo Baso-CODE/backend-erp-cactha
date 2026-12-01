@@ -52,6 +52,12 @@ export class TaskRoute {
     );
 
     this.router.post(
+      "/bulk",
+      requirePermissions("task.read"),
+      this.taskController.bulk,
+    );
+
+    this.router.post(
       "/",
       requirePermissions("task.create"),
       validateBody(CreateTaskDTO),

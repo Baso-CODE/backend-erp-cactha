@@ -9,6 +9,7 @@ import { UserEligibilityService } from "../../rbac/user-eligibility.service";
 import { CreateTaskDTO } from "../dto/create-task.dto";
 import { MoveTaskDTO } from "../dto/move-task.dto";
 import { QueryTaskDTO, SortOrder, TaskSortBy } from "../dto/query-task.dto";
+import { executeBulkTaskRequest, type BulkTaskRequest } from "../dto/bulk-task-request";
 import { UpdateTaskDTO } from "../dto/update-task.dto";
 
 const taskInclude = {
@@ -959,8 +960,33 @@ export class TaskService {
     });
   }
 
-  async update(id: string, actorId: string, dto: UpdateTaskDTO) {
+  async bulk(actorId: string, request: BulkTaskRequest) {
+    // Fail the whole request before any write if the action permission is absent.
+    await this.buildAccessWhere(actorId, "task.read");
+    await this.buildAccessWhere(actorId, request.action === "delete" ? "task.delete" : "task.update");
+    if (request.action === "assignee") {
+      await this.buildAccessWhere(actorId, "task.assign");
+    }
+
+    return executeBulkTaskRequest(request, async (target) => {
+      await this.getAccessibleTask(target.id, actorId, "task.read");
+      if (request.action === "assignee") {
+        await this.getAccessibleTask(target.id, actorId, "task.assign");
+      }
+      if (request.action === "delete") {
+        await this.delete(target.id, actorId, target.updatedAt);
+      } else {
+        if (!request.patch) throw new ApiError("Bulk action tidak valid.", 400);
+        await this.update(target.id, actorId, request.patch, target.updatedAt);
+      }
+    });
+  }
+
+  async update(id: string, actorId: string, dto: UpdateTaskDTO, expectedUpdatedAt?: Date) {
     const task = await this.getAccessibleTask(id, actorId, "task.update");
+    if (expectedUpdatedAt && task.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new ApiError("Task telah berubah. Muat ulang dan pilih kembali.", 409);
+    }
     if (dto.position !== undefined && dto.position !== task.position) {
       throw new ApiError(
         "Gunakan endpoint move untuk mengubah posisi task.",
@@ -1459,8 +1485,11 @@ export class TaskService {
     };
   }
 
-  async delete(id: string, actorId: string) {
+  async delete(id: string, actorId: string, expectedUpdatedAt?: Date) {
     const task = await this.getAccessibleTask(id, actorId, "task.delete");
+    if (expectedUpdatedAt && task.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new ApiError("Task telah berubah. Muat ulang dan pilih kembali.", 409);
+    }
 
     if (task._count.subtasks > 0) {
       throw new ApiError(
