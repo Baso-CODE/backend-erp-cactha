@@ -4,6 +4,7 @@ import {
   ArrayUnique,
   IsArray,
   IsEnum,
+  IsISO8601,
   IsNumber,
   IsUUID,
   Max,
@@ -12,6 +13,10 @@ import {
 } from "class-validator";
 
 export class UpdateQuotationDTO {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsISO8601({ strict: true })
+  expectedUpdatedAt?: string;
+
   @ValidateIf((_, value) => value !== undefined)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

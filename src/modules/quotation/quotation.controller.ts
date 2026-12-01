@@ -57,6 +57,13 @@ export class QuotationController {
     }
   };
 
+  createPricedQuotation = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await this.quotationService.createPricedQuotation(req.body, (req as any).user.id);
+      res.status(201).json({ success: true, message: "Quotation berhasil dibuat.", data });
+    } catch (error) { next(error); }
+  };
+
   createQuotation = async (
     req: Request,
     res: Response,

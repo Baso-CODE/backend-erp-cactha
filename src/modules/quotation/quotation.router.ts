@@ -49,6 +49,13 @@ export class QuotationRouter {
     );
 
     this.router.post(
+      "/priced",
+      authenticateToken,
+      requirePermissions("crm.quotation.create"),
+      this.quotationController.createPricedQuotation,
+    );
+
+    this.router.post(
       "/",
       authenticateToken,
       requirePermissions("crm.quotation.create"),

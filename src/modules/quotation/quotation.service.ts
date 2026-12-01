@@ -260,6 +260,8 @@ export class QuotationService {
       "crm.quotation.update",
     );
 
+    const pricingScopes = data.expectedUpdatedAt !== undefined ? await this.getPricingScopes(actorId) : null;
+
     return this.prisma.$transaction(async (tx) => {
       // PostgreSQL row lock untuk perubahan quotation bersamaan.
       await tx.$queryRaw`
@@ -299,6 +301,10 @@ export class QuotationService {
           ));
 
       if (existing.pricingDocument !== null) {
+        if (data.status !== undefined && data.status !== existing.status) {
+          if (!data.expectedUpdatedAt || !pricingScopes) throw new ApiError("expectedUpdatedAt wajib untuk perubahan status pricing.", 400);
+          await this.lockPricingQuotation(tx, id, actorId, pricingScopes, data.expectedUpdatedAt);
+        }
         if (amountChanged || servicesChanged) {
           throw new ApiError(
             "Gunakan endpoint pricing untuk mengubah nominal dan paket.",
@@ -462,6 +468,34 @@ export class QuotationService {
     if (quotation._count.contracts > 0)
       throw new ApiError("Quotation sudah memiliki contract.", 409);
     return { quotation, lead };
+  }
+
+  async createPricedQuotation(raw: unknown, actorId: string) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new ApiError("Payload tidak valid.", 400);
+    }
+    const { leadId, ...pricing } = raw as Record<string, unknown>;
+    if (typeof leadId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(leadId) || "expectedUpdatedAt" in pricing) {
+      throw new ApiError("Lead ID atau payload create tidak valid.", 400);
+    }
+    const input = parseDraftPricing({ ...pricing, expectedUpdatedAt: new Date(0).toISOString() });
+    const scopes = await this.getPricingScopes(actorId);
+    const createScope = await this.accessScopeService.getPermissionScope(actorId, "crm.quotation.create");
+    if (!["ALL", "OWN"].includes(createScope)) throw new ApiError("Akses quotation tidak diizinkan.", 403);
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Lead" WHERE "id" = ${leadId} FOR SHARE`;
+      const lead = await tx.lead.findUnique({ where: { id: leadId }, select: { assigneeId: true, pic: true, company: true, address: true, email: true, phone: true } });
+      if (!lead || ((createScope !== "ALL" || scopes.read !== "ALL" || scopes.update !== "ALL") && lead.assigneeId !== actorId)) {
+        throw new ApiError("Lead tidak ditemukan atau tidak dapat diakses.", 404);
+      }
+      const counter = await tx.counter.upsert({ where: { key: "QUOTATION" }, update: { value: { increment: 1 } }, create: { key: "QUOTATION", value: 1 } });
+      const quotation = await tx.quotation.create({ data: { quotationNo: `QUO-${String(counter.value).padStart(6, "0")}`, version: "1.0", leadId, amount: new Prisma.Decimal(0) } });
+      const snapshots = await this.syncServiceItems(tx, quotation.id, allServiceIds(input));
+      const document = buildPricingDocument(input, snapshots, { name: lead.pic, businessName: lead.company, address: lead.address, email: lead.email, phone: lead.phone });
+      const updated = await tx.quotation.update({ where: { id: quotation.id }, data: { pricingDocument: document as Prisma.InputJsonObject, amount: new Prisma.Decimal(document.offeredTotal ?? "0.00") }, include: { serviceItems: true, _count: { select: { contracts: true } } } });
+      await tx.auditLog.create({ data: { userId: actorId, action: "CREATE", entity: "Quotation", entityId: updated.id, details: { operation: "CREATE_PRICED_QUOTATION", quotationNo: updated.quotationNo, leadId, mode: document.mode, offeredTotal: document.offeredTotal, packages: document.packages.map(p => ({ id: p.id, quantity: p.quantity, unitPrice: p.unitPrice, total: p.total, masterServiceIds: p.services.map(s => s.masterServiceId) })) } } });
+      return updated;
+    });
   }
 
   async savePricing(id: string, raw: unknown, actorId: string) {
