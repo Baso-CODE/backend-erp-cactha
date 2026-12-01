@@ -6,6 +6,7 @@ import { CreateTaskDTO } from "../dto/create-task.dto";
 import { MoveTaskDTO } from "../dto/move-task.dto";
 import { QueryTaskActivityDTO } from "../dto/query-task-activity.dto";
 import { QueryTaskDTO } from "../dto/query-task.dto";
+import { parseBulkTaskRequest } from "../dto/bulk-task-request";
 import { UpdateTaskDTO } from "../dto/update-task.dto";
 import { TaskService } from "../service/task.service";
 
@@ -15,6 +16,21 @@ export class TaskController {
     @inject(TaskService)
     private readonly taskService: TaskService,
   ) {}
+
+  bulk = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const actorId = (req as any).user.id;
+      const request = parseBulkTaskRequest(req.body);
+      const data = await this.taskService.bulk(actorId, request);
+      return res.status(200).json({
+        success: true,
+        message: "Bulk action selesai diproses. Periksa hasil setiap task.",
+        data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
 
   getOverview = async (req: Request, res: Response, next: NextFunction) => {
     try {
