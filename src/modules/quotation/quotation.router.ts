@@ -56,6 +56,20 @@ export class QuotationRouter {
       this.quotationController.createQuotation,
     );
 
+    this.router.put(
+      "/:id/pricing",
+      authenticateToken,
+      requirePermissions("crm.quotation.update"),
+      this.quotationController.savePricing,
+    );
+
+    this.router.post(
+      "/:id/pricing/approve",
+      authenticateToken,
+      requirePermissions("crm.quotation.update"),
+      this.quotationController.approvePricing,
+    );
+
     this.router.patch(
       "/:id",
       authenticateToken,

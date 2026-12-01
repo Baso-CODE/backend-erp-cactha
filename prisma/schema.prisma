@@ -272,6 +272,8 @@ model Quotation {
   amount      Decimal         @db.Decimal(15, 2)
   status      QuotationStatus @default(DRAFT)
 
+  pricingDocument Json?
+
   contracts    Contract[]
   serviceItems QuotationServiceItem[]
   createdAt    DateTime               @default(now())

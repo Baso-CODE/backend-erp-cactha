@@ -105,6 +105,24 @@ export class QuotationController {
     }
   };
 
+  savePricing = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const id = getStringParam(req.params.id);
+      if (!isUUID(id, "4")) throw new ApiError("Quotation ID tidak valid.", 400);
+      const data = await this.quotationService.savePricing(id, req.body, (req as any).user.id);
+      res.status(200).json({ success: true, message: "Pricing quotation berhasil disimpan.", data });
+    } catch (error) { next(error); }
+  };
+
+  approvePricing = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const id = getStringParam(req.params.id);
+      if (!isUUID(id, "4")) throw new ApiError("Quotation ID tidak valid.", 400);
+      const data = await this.quotationService.approvePricing(id, req.body, (req as any).user.id);
+      res.status(200).json({ success: true, message: "Pricing quotation berhasil disetujui.", data });
+    } catch (error) { next(error); }
+  };
+
   deleteQuotation = async (
     req: Request,
     res: Response,

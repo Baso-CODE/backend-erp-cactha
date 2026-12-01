@@ -66,6 +66,7 @@ export class ContractService {
         quotationNo: true,
         amount: true,
         status: true,
+        pricingDocument: true,
         leadId: true,
       },
     });
@@ -328,6 +329,29 @@ export class ContractService {
             "Hanya quotation Approved yang dapat digunakan untuk membuat contract.",
             409,
           );
+        }
+
+        // Priced quotations have one authoritative approved amount and currency.
+        // Legacy quotations retain their existing contract behavior.
+        if (quotation.pricingDocument !== null) {
+          const pricing = quotation.pricingDocument as {
+            approvedAmount?: unknown;
+            currency?: unknown;
+          };
+          if (
+            typeof pricing.approvedAmount !== "string" ||
+            pricing.currency !== "IDR" ||
+            !quotation.amount.equals(
+              new Prisma.Decimal(pricing.approvedAmount),
+            ) ||
+            !quotation.amount.equals(new Prisma.Decimal(data.value)) ||
+            (data.currency ?? "IDR") !== pricing.currency
+          ) {
+            throw new ApiError(
+              "Nilai dan currency contract wajib sesuai pricing quotation yang disetujui.",
+              409,
+            );
+          }
         }
 
         serviceItems = await tx.quotationServiceItem.findMany({

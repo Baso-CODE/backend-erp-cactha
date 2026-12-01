@@ -168,6 +168,7 @@ export class LeadService {
           },
         },
         quotations: {
+          omit: { pricingDocument: true },
           orderBy: {
             createdAt: "desc",
           },
