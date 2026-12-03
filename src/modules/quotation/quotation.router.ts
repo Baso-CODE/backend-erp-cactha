@@ -42,6 +42,41 @@ export class QuotationRouter {
     );
 
     this.router.get(
+      "/identity/settings",
+      authenticateToken,
+      requirePermissions("crm.quotation.read"),
+      this.quotationController.getIdentitySettings,
+    );
+
+    this.router.put(
+      "/identity/settings",
+      authenticateToken,
+      requirePermissions("crm.quotation.read"),
+      this.quotationController.saveIdentitySettings,
+    );
+
+    this.router.put(
+      "/identity/signature",
+      authenticateToken,
+      requirePermissions("crm.quotation.read", "crm.quotation.update"),
+      this.quotationController.saveOwnSignature,
+    );
+
+    this.router.get(
+      "/:id/document-identity",
+      authenticateToken,
+      requirePermissions("crm.quotation.read"),
+      this.quotationController.getDocumentIdentity,
+    );
+
+    this.router.post(
+      "/:id/issue",
+      authenticateToken,
+      requirePermissions("crm.quotation.read", "crm.quotation.update"),
+      this.quotationController.issueQuotation,
+    );
+
+    this.router.get(
       "/:id",
       authenticateToken,
       requirePermissions("crm.quotation.read"),

@@ -1,3 +1,4 @@
+import { parseIssue, makeIssuedIdentity, loadDocumentIdentity, getIdentitySettings, saveIdentitySettings, saveOwnSignature } from "./quotation-identity";
 // quotation.service.ts
 
 import { Prisma } from "@prisma/client";
@@ -301,6 +302,7 @@ export class QuotationService {
           ));
 
       if (existing.pricingDocument !== null) {
+        if (existing.status === "DRAFT" && data.status === "SENT") throw new ApiError("Gunakan endpoint issue untuk menerbitkan quotation berpaket.", 409);
         if (data.status !== undefined && data.status !== existing.status) {
           if (!data.expectedUpdatedAt || !pricingScopes) throw new ApiError("expectedUpdatedAt wajib untuk perubahan status pricing.", 400);
           await this.lockPricingQuotation(tx, id, actorId, pricingScopes, data.expectedUpdatedAt);
@@ -412,6 +414,28 @@ export class QuotationService {
       return updated;
     });
   }
+
+  async issueQuotation(id: string, raw: unknown, actorId: string) {
+    const input = parseIssue(raw);
+    const scopes = await this.getPricingScopes(actorId);
+    return this.prisma.$transaction(async tx => {
+      const {quotation} = await this.lockPricingQuotation(tx,id,actorId,scopes,input.expectedUpdatedAt);
+      if (quotation.status !== "DRAFT" || quotation.pricingDocument === null) throw new ApiError("Hanya Draft berpaket dapat diterbitkan.",409);
+      readPricingDocument(quotation.pricingDocument);
+      const identity = await makeIssuedIdentity(tx,actorId,input.identityVersion,input.sign);
+      await tx.quotationDocumentIdentity.create({data:{quotationId:id,data:identity as Prisma.InputJsonObject}});
+      const updated=await tx.quotation.update({where:{id},data:{status:"SENT"}});
+      await tx.auditLog.create({data:{userId:actorId,action:"UPDATE",entity:"Quotation",entityId:id,details:{operation:"ISSUE_QUOTATION",status:"SENT",identityVersion:identity.version,signed:!!identity.signatory,signatoryId:identity.signatory?.userId??null}}});
+      return updated;
+    });
+  }
+  async getDocumentIdentity(id:string,actorId:string) {
+    const scope=await this.accessScopeService.getPermissionScope(actorId,"crm.quotation.read");
+    return loadDocumentIdentity(this.prisma,id,actorId,scope);
+  }
+  getIdentitySettings(actorId:string,search:string) {return getIdentitySettings(this.prisma,actorId,search);}
+  saveIdentitySettings(actorId:string,raw:unknown) {return saveIdentitySettings(this.prisma,actorId,raw);}
+  saveOwnSignature(actorId:string,raw:unknown) {return saveOwnSignature(this.prisma,actorId,raw);}
 
   private async getPricingScopes(actorId: string) {
     const [read, update] = await Promise.all([

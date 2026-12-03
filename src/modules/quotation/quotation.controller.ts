@@ -10,6 +10,41 @@ import { QuotationService } from "./quotation.service";
 export class QuotationController {
   constructor(private readonly quotationService: QuotationService) {}
 
+  getIdentitySettings = async (req: Request,res: Response,next: NextFunction): Promise<void> => {
+    try { const actorId = (req as any).user.id;
+      const data = await this.quotationService.getIdentitySettings(actorId,typeof req.query.search === "string" ? req.query.search : "");
+      res.setHeader("Cache-Control","private, no-store"); res.status(200).json({success:true,data});
+    } catch(error) { next(error); }
+  };
+
+  saveIdentitySettings = async (req: Request,res: Response,next: NextFunction): Promise<void> => {
+    try { const actorId = (req as any).user.id;
+      const data = await this.quotationService.saveIdentitySettings(actorId,req.body);
+      res.setHeader("Cache-Control","private, no-store"); res.status(200).json({success:true,data});
+    } catch(error) { next(error); }
+  };
+
+  saveOwnSignature = async (req: Request,res: Response,next: NextFunction): Promise<void> => {
+    try { const actorId = (req as any).user.id;
+      const data = await this.quotationService.saveOwnSignature(actorId,req.body);
+      res.setHeader("Cache-Control","private, no-store"); res.status(200).json({success:true,data});
+    } catch(error) { next(error); }
+  };
+
+  getDocumentIdentity = async (req: Request,res: Response,next: NextFunction): Promise<void> => {
+    try { const actorId = (req as any).user.id; const id = getStringParam(req.params.id); if (!isUUID(id,"4")) throw new ApiError("Quotation ID tidak valid.",400);
+      const data = await this.quotationService.getDocumentIdentity(id,actorId);
+      res.setHeader("Cache-Control","private, no-store"); res.status(200).json({success:true,data});
+    } catch(error) { next(error); }
+  };
+
+  issueQuotation = async (req: Request,res: Response,next: NextFunction): Promise<void> => {
+    try { const actorId = (req as any).user.id; const id = getStringParam(req.params.id); if (!isUUID(id,"4")) throw new ApiError("Quotation ID tidak valid.",400);
+      const data = await this.quotationService.issueQuotation(id,req.body,actorId);
+      res.setHeader("Cache-Control","private, no-store"); res.status(200).json({success:true,data});
+    } catch(error) { next(error); }
+  };
+
   getAllQuotations = async (
     req: Request,
     res: Response,
