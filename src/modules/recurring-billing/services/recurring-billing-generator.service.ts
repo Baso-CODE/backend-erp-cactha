@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { injectable } from "tsyringe";
+import { guardInvoiceBudget, lockContracts } from "../../contract/contract-finance-guard";
 import { ApiError } from "../../../utils/api-error";
 import { PrismaService } from "../../prisma/prisma.service";
 
@@ -139,12 +140,16 @@ export class RecurringBillingGeneratorService {
         const dueDate = new Date(periodStart);
         dueDate.setUTCDate(dueDate.getUTCDate() + billing.dueDays);
 
+        const locked = (await lockContracts(tx, [billing.contractId])).get(billing.contractId)!;
+        if (locked.status !== "ACTIVE") throw new ApiError("Contract sudah tidak aktif.", 409);
+        await guardInvoiceBudget(tx, locked, billing.amount, billing.currency, billing.contract.clientId);
         // Claim satu siklus secara atomik.
         const claim = await tx.recurringBilling.updateMany({
           where: {
             id: billing.id,
             isActive: true,
             nextRunDate: periodStart,
+            updatedAt: billing.updatedAt,
             contract: { status: "ACTIVE" },
           },
           data: {
@@ -243,6 +248,7 @@ export class RecurringBillingGeneratorService {
         return invoice;
       },
       {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         maxWait: 10000,
         timeout: 20000,
       },

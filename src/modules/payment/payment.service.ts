@@ -400,6 +400,12 @@ export class PaymentService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${data.invoiceId} FOR UPDATE`;
+      const latest = await tx.invoice.findUnique({where:{id:data.invoiceId},include:{payments:{where:{status:"VERIFIED"},select:{amountPaid:true,status:true}}}});
+      if (!latest || !payableStatuses.has(latest.status) || latest.clientId !== invoice.clientId) throw new ApiError("Invoice sudah berubah atau tidak dapat dibayar.",409);
+      if (amountPaid.greaterThan(this.getOutstandingAmount(latest.totalAmount, this.calculateVerifiedAmount(latest.payments)))) throw new ApiError("Pembayaran melebihi outstanding terbaru.",409);
+
+
       const year = paymentDate.getUTCFullYear();
 
       const counter = await tx.counter.upsert({
@@ -470,7 +476,7 @@ export class PaymentService {
       });
 
       return payment;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async updatePayment(id: string, data: UpdatePaymentDTO, actorId: string) {

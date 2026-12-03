@@ -42,10 +42,52 @@ export class QuotationRouter {
     );
 
     this.router.get(
+      "/identity/settings",
+      authenticateToken,
+      requirePermissions("crm.quotation.read"),
+      this.quotationController.getIdentitySettings,
+    );
+
+    this.router.put(
+      "/identity/settings",
+      authenticateToken,
+      requirePermissions("crm.quotation.read"),
+      this.quotationController.saveIdentitySettings,
+    );
+
+    this.router.put(
+      "/identity/signature",
+      authenticateToken,
+      requirePermissions("crm.quotation.read", "crm.quotation.update"),
+      this.quotationController.saveOwnSignature,
+    );
+
+    this.router.get(
+      "/:id/document-identity",
+      authenticateToken,
+      requirePermissions("crm.quotation.read"),
+      this.quotationController.getDocumentIdentity,
+    );
+
+    this.router.post(
+      "/:id/issue",
+      authenticateToken,
+      requirePermissions("crm.quotation.read", "crm.quotation.update"),
+      this.quotationController.issueQuotation,
+    );
+
+    this.router.get(
       "/:id",
       authenticateToken,
       requirePermissions("crm.quotation.read"),
       this.quotationController.getQuotationById,
+    );
+
+    this.router.post(
+      "/priced",
+      authenticateToken,
+      requirePermissions("crm.quotation.create"),
+      this.quotationController.createPricedQuotation,
     );
 
     this.router.post(
@@ -54,6 +96,20 @@ export class QuotationRouter {
       requirePermissions("crm.quotation.create"),
       validateBody(CreateQuotationDTO),
       this.quotationController.createQuotation,
+    );
+
+    this.router.put(
+      "/:id/pricing",
+      authenticateToken,
+      requirePermissions("crm.quotation.update"),
+      this.quotationController.savePricing,
+    );
+
+    this.router.post(
+      "/:id/pricing/approve",
+      authenticateToken,
+      requirePermissions("crm.quotation.update"),
+      this.quotationController.approvePricing,
     );
 
     this.router.patch(

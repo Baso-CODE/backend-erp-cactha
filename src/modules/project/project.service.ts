@@ -612,6 +612,9 @@ export class ProjectService {
       const contractChanged =
         data.contractId !== undefined && data.contractId !== current.contractId;
 
+      if ((clientChanged || contractChanged) && await tx.invoice.count({where:{projectId:id}})>0) {
+        throw new ApiError("Client atau Contract tidak dapat diubah karena project sudah memiliki invoice.",409);
+      }
       if (current._count.services > 0 && (clientChanged || contractChanged)) {
         throw new ApiError(
           "Client atau Contract tidak dapat diubah karena project sudah memiliki service.",
