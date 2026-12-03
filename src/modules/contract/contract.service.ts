@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { injectable } from "tsyringe";
+import { assertTerms, isPriced, lockContracts } from "./contract-finance-guard";
 
 import { AccessScopeService } from "../../helpers/access-scope.service";
 import { ApiError } from "../../utils/api-error";
@@ -12,6 +13,13 @@ import {
   CONTRACT_SERVICE_ITEMS_INCLUDE,
   CONTRACT_SERVICE_SNAPSHOT_SELECT,
 } from "./contract-service-items.helper";
+function publicContract<T extends { quotation: { id: string; quotationNo: string; amount: Prisma.Decimal; status: string; pricingDocument: unknown } | null }>(contract: T) {
+  const { quotation, ...rest } = contract;
+  if (!quotation) return { ...rest, quotation: null };
+  const { pricingDocument, ...safe } = quotation;
+  return { ...rest, quotation: { ...safe, pricingLocked: pricingDocument !== null } };
+}
+
 @injectable()
 export class ContractService {
   constructor(
@@ -205,6 +213,7 @@ export class ContractService {
               quotationNo: true,
               amount: true,
               status: true,
+              pricingDocument: true,
             },
           },
           _count: {
@@ -223,7 +232,7 @@ export class ContractService {
     ]);
 
     return {
-      data: contracts,
+      data: contracts.map(publicContract),
       meta: {
         total,
         page,
@@ -273,6 +282,7 @@ export class ContractService {
             quotationNo: true,
             amount: true,
             status: true,
+              pricingDocument: true,
           },
         },
         attachments: {
@@ -296,7 +306,7 @@ export class ContractService {
       );
     }
 
-    return contract;
+    return publicContract(contract);
   }
 
   async createContract(data: CreateContractDTO, actorId: string) {
@@ -354,6 +364,12 @@ export class ContractService {
           }
         }
 
+        if (quotation.pricingDocument !== null) {
+          assertTerms(quotation, data.value, data.currency ?? "IDR");
+          if (await tx.contract.count({ where: { quotationId: quotation.id } }) > 0) {
+            throw new ApiError("Quotation ini sudah memiliki contract. Gunakan contract existing atau renewal.", 409);
+          }
+        }
         serviceItems = await tx.quotationServiceItem.findMany({
           where: {
             quotationId: quotation.id,
@@ -417,6 +433,7 @@ export class ContractService {
               quotationNo: true,
               amount: true,
               status: true,
+              pricingDocument: true,
             },
           },
 
@@ -448,8 +465,8 @@ export class ContractService {
         },
       });
 
-      return contract;
-    });
+      return publicContract(contract);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async updateContract(id: string, data: UpdateContractDTO, actorId: string) {
@@ -510,6 +527,15 @@ export class ContractService {
     this.validateContractDates(startDate, endDate);
 
     return this.prisma.$transaction(async (tx) => {
+      const locked = (await lockContracts(tx, [id])).get(id)!;
+      if (locked.updatedAt.getTime() !== existing.updatedAt.getTime()) {
+        throw new ApiError("Contract sudah berubah. Muat ulang data.", 409);
+      }
+      if (locked.quotation && isPriced(locked)) {
+        assertTerms(locked.quotation, data.value ?? locked.value, data.currency ?? locked.currency);
+      }
+
+
       const updated = await tx.contract.update({
         where: {
           id,
@@ -567,6 +593,7 @@ export class ContractService {
               quotationNo: true,
               amount: true,
               status: true,
+              pricingDocument: true,
             },
           },
         },
@@ -609,8 +636,8 @@ export class ContractService {
         },
       });
 
-      return updated;
-    });
+      return publicContract(updated);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async deleteContract(id: string, actorId: string) {
@@ -657,6 +684,13 @@ export class ContractService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      const locked = (await lockContracts(tx, [id])).get(id)!;
+      if (locked.updatedAt.getTime() !== existing.updatedAt.getTime()) throw new ApiError("Contract sudah berubah.", 409);
+      if (isPriced(locked) && locked.status !== "DRAFT") throw new ApiError("Contract dari priced quotation hanya dapat dihapus saat Draft.", 409);
+      const related = await tx.contract.findUniqueOrThrow({where:{id},select:{_count:{select:{projects:true,recurringBillings:true,attachments:true,invoices:true}}}});
+      if (Object.values(related._count).some(n=>n>0)) throw new ApiError("Contract memiliki data terkait termasuk invoice.", 409);
+
+
       await tx.contract.delete({
         where: {
           id,
@@ -680,7 +714,7 @@ export class ContractService {
           },
         },
       });
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return {
       message: `Contract "${existing.contractNo}" berhasil dihapus.`,

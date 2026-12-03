@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { injectable } from "tsyringe";
+import { guardInvoiceBudget, isPriced, lockContracts, lockInvoiceVersion } from "../contract/contract-finance-guard";
 
 import { AccessScopeService } from "../../helpers/access-scope.service";
 import { ApiError } from "../../utils/api-error";
@@ -164,11 +165,12 @@ export class InvoiceService {
     clientId: string,
     contractId?: string,
     projectId?: string,
+    db: Prisma.TransactionClient = this.prisma,
   ) {
     let resolvedContractId = contractId ?? null;
 
     if (contractId) {
-      const contract = await this.prisma.contract.findFirst({
+      const contract = await db.contract.findFirst({
         where: {
           id: contractId,
           clientId,
@@ -190,7 +192,7 @@ export class InvoiceService {
     }
 
     if (projectId) {
-      const project = await this.prisma.project.findFirst({
+      const project = await db.project.findFirst({
         where: {
           id: projectId,
           clientId,
@@ -264,6 +266,13 @@ export class InvoiceService {
     const amounts = this.calculateInvoiceAmounts(data);
 
     return this.prisma.$transaction(async (tx) => {
+      if (relations.projectId) await tx.$queryRaw`SELECT "id" FROM "Project" WHERE "id" = ${relations.projectId} FOR SHARE`;
+      const checked = await this.validateInvoiceRelations(data.clientId, data.contractId, data.projectId, tx);
+      if (checked.contractId !== relations.contractId || checked.projectId !== relations.projectId) throw new ApiError("Relasi invoice sudah berubah.", 409);
+      const locks = await lockContracts(tx, [relations.contractId]);
+      await guardInvoiceBudget(tx, locks.get(relations.contractId ?? ""), amounts.totalAmount, data.currency ?? "IDR", data.clientId, undefined, [amounts.subtotal, amounts.discountAmount, amounts.taxAmount, ...amounts.items.map(item=>item.lineTotal)]);
+
+
       const year = invoiceDate.getUTCFullYear();
 
       const counter = await tx.counter.upsert({
@@ -363,7 +372,7 @@ export class InvoiceService {
       });
 
       return invoice;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async updateInvoice(id: string, data: UpdateInvoiceDTO, actorId: string) {
@@ -448,6 +457,23 @@ export class InvoiceService {
     });
 
     return this.prisma.$transaction(async (tx) => {
+      if (relations.projectId) await tx.$queryRaw`SELECT "id" FROM "Project" WHERE "id" = ${relations.projectId} FOR SHARE`;
+      const checked = await this.validateInvoiceRelations(targetClientId, targetContractId, targetProjectId, tx);
+      if (checked.contractId !== relations.contractId || checked.projectId !== relations.projectId) throw new ApiError("Relasi invoice sudah berubah.", 409);
+      const locks = await lockContracts(tx, [existing.contractId, relations.contractId]);
+      const current = await lockInvoiceVersion(tx, existing);
+      const before = locks.get(current.contractId ?? "");
+      const after = locks.get(relations.contractId ?? "");
+      if (isPriced(before) || isPriced(after)) {
+        if (current.status !== "DRAFT") throw new ApiError("Invoice dari priced quotation hanya dapat diubah saat Draft.", 409);
+        if (current.contractId !== relations.contractId || current.clientId !== targetClientId) throw new ApiError("Client dan contract sumber invoice pricing tidak dapat dipindahkan.", 409);
+        if (current.recurringBillingId && current.projectId !== relations.projectId) throw new ApiError("Relasi invoice recurring tidak dapat dipindahkan.", 409);
+        if (await tx.invoiceRevenueAllocation.count({where:{invoiceId:id}})>0) throw new ApiError("Invoice sudah memiliki Revenue Allocation.", 409);
+        if (await tx.payment.count({where:{invoiceId:id}})>0) throw new ApiError("Invoice sudah memiliki payment.", 409);
+      }
+      await guardInvoiceBudget(tx, after, amounts.totalAmount, data.currency ?? current.currency, targetClientId, id, [amounts.subtotal, amounts.discountAmount, amounts.taxAmount, ...amounts.items.map(item=>item.lineTotal)]);
+
+
       if (data.items !== undefined) {
         await tx.invoiceItem.deleteMany({
           where: {
@@ -554,7 +580,7 @@ export class InvoiceService {
       });
 
       return updated;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async getAllInvoices(query: QueryInvoiceDTO, actorId: string) {
@@ -880,6 +906,11 @@ export class InvoiceService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      const locks = await lockContracts(tx, [invoice.contractId]);
+      const current = await lockInvoiceVersion(tx, invoice);
+      await guardInvoiceBudget(tx, locks.get(current.contractId ?? ""), current.totalAmount, current.currency, current.clientId, id);
+
+
       const updated = await tx.invoice.update({
         where: {
           id,
@@ -906,7 +937,7 @@ export class InvoiceService {
       });
 
       return updated;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async cancelInvoice(id: string, actorId: string) {
@@ -959,6 +990,12 @@ export class InvoiceService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      const locks = await lockContracts(tx, [invoice.contractId]);
+      const current = await lockInvoiceVersion(tx, invoice);
+      const protectedContract = isPriced(locks.get(current.contractId ?? ""));
+      if (await tx.payment.count({where:{invoiceId:id,status:protectedContract?{in:["PENDING","VERIFIED"]}:"VERIFIED"}})>0) throw new ApiError("Invoice masih memiliki pembayaran aktif. Selesaikan pembayaran sebelum cancel.",409);
+
+
       const updated = await tx.invoice.update({
         where: {
           id,
@@ -985,7 +1022,7 @@ export class InvoiceService {
       });
 
       return updated;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async deleteInvoice(id: string, actorId: string) {
@@ -1033,6 +1070,11 @@ export class InvoiceService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      await lockContracts(tx, [existing.contractId]);
+      await lockInvoiceVersion(tx, existing);
+      if (await tx.payment.count({where:{invoiceId:id}})>0) throw new ApiError("Invoice sudah memiliki data pembayaran.",409);
+
+
       await tx.invoice.delete({
         where: {
           id,
@@ -1062,7 +1104,7 @@ export class InvoiceService {
           },
         },
       });
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return {
       message: `Invoice "${existing.invoiceNo}" berhasil dihapus.`,
