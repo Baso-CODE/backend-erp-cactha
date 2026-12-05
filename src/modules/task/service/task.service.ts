@@ -16,6 +16,8 @@ import { assertTaskBriefVersion, normalizeTaskBrief, normalizeTaskReferences } f
 
 import { clientReadWhere, taskClientFilter } from "./task-client-filter";
 
+import { withCommentCapabilities } from "./task-comment-thread";
+
 const taskInclude = {
   project: {
     select: {
@@ -50,7 +52,7 @@ const taskInclude = {
     select: {
       subtasks: true,
       checklists: true,
-      comments: true,
+      comments: { where: { deletedAt: null } },
       attachments: true,
     },
   },
@@ -141,16 +143,14 @@ const taskDetailInclude = {
         },
       },
     },
-    orderBy: {
-      createdAt: "asc",
-    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   },
   attachments: true,
   _count: {
     select: {
       subtasks: true,
       checklists: true,
-      comments: true,
+      comments: { where: { deletedAt: null } },
       attachments: true,
     },
   },
@@ -866,7 +866,17 @@ export class TaskService {
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 403) throw error;
     }
-    return { ...task, canEditBrief };
+    let canCreateComments = false;
+    try {
+      const createWhere = await this.buildAccessWhere(actorId, "task.comment.create");
+      canCreateComments = Boolean(await this.prisma.task.findFirst({
+        where: { AND: [{ id }, createWhere] }, select: { id: true },
+      }));
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 403) throw error;
+    }
+    const comments = await withCommentCapabilities(task.comments, actorId, this.accessScopeService);
+    return { ...task, comments, canEditBrief, canCreateComments };
   }
 
   async create(actorId: string, dto: CreateTaskDTO) {

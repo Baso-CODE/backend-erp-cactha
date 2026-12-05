@@ -856,12 +856,19 @@ model TaskComment {
 
   comment String @db.Text
 
+  parentCommentId String?
+  parentComment   TaskComment?  @relation("TaskCommentThread", fields: [parentCommentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  replies         TaskComment[] @relation("TaskCommentThread")
+  deletedAt       DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([taskId])
   @@index([userId])
   @@index([createdAt])
+  @@index([parentCommentId])
+  @@index([taskId, parentCommentId, createdAt])
 }
 
 // ==========================================
