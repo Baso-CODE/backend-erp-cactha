@@ -14,6 +14,8 @@ import { UpdateTaskDTO } from "../dto/update-task.dto";
 
 import { assertTaskBriefVersion, normalizeTaskBrief, normalizeTaskReferences } from "./task-brief";
 
+import { clientReadWhere, taskClientFilter } from "./task-client-filter";
+
 const taskInclude = {
   project: {
     select: {
@@ -714,10 +716,28 @@ export class TaskService {
     };
   }
 
+  private async getTaskClientReadWhere(actorId: string): Promise<Prisma.ClientWhereInput> {
+    const scope = await this.accessScopeService.getPermissionScope(actorId, "client.read");
+    const teamIds = scope === AccessScope.TEAM
+      ? await this.accessScopeService.getTeamMemberIds(actorId) : [];
+    return clientReadWhere(scope, actorId, teamIds);
+  }
+
+  async getClientOptions(actorId: string) {
+    await this.buildAccessWhere(actorId, "task.read");
+    const where = await this.getTaskClientReadWhere(actorId);
+    return this.prisma.client.findMany({
+      where,
+      select: { id: true, companyName: true },
+      orderBy: [{ companyName: "asc" }, { id: "asc" }],
+    });
+  }
+
   async getAll(actorId: string, query: QueryTaskDTO) {
     const {
       search,
       projectId,
+      clientId,
       workflowInstanceId,
       assigneeId,
       parentTaskId,
@@ -732,7 +752,7 @@ export class TaskService {
     const accessWhere = await this.buildAccessWhere(actorId, "task.read");
 
     const where: Prisma.TaskWhereInput = {
-      AND: [accessWhere],
+      AND: [accessWhere, ...(clientId ? [taskClientFilter(clientId, await this.getTaskClientReadWhere(actorId))] : [])],
 
       ...(projectId && {
         projectId,
