@@ -12,6 +12,8 @@ import { QueryTaskDTO, SortOrder, TaskSortBy } from "../dto/query-task.dto";
 import { executeBulkTaskRequest, type BulkTaskRequest } from "../dto/bulk-task-request";
 import { UpdateTaskDTO } from "../dto/update-task.dto";
 
+import { assertTaskBriefVersion, normalizeTaskBrief, normalizeTaskReferences } from "./task-brief";
+
 const taskInclude = {
   project: {
     select: {
@@ -835,7 +837,16 @@ export class TaskService {
       throw new ApiError("Task tidak ditemukan atau tidak dapat diakses", 404);
     }
 
-    return task;
+    let canEditBrief = false;
+    try {
+      const updateWhere = await this.buildAccessWhere(actorId, "task.update");
+      canEditBrief = Boolean(await this.prisma.task.findFirst({
+        where: { AND: [{ id }, updateWhere] }, select: { id: true },
+      }));
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 403) throw error;
+    }
+    return { ...task, canEditBrief };
   }
 
   async create(actorId: string, dto: CreateTaskDTO) {
@@ -993,6 +1004,13 @@ export class TaskService {
         400,
       );
     }
+    const changesBrief = dto.brief !== undefined || dto.referenceUrls !== undefined;
+    const brief = dto.brief === undefined ? undefined : normalizeTaskBrief(dto.brief);
+    const referenceUrls = dto.referenceUrls === undefined ? undefined : normalizeTaskReferences(dto.referenceUrls);
+    if (changesBrief) {
+      await this.getAccessibleTask(id, actorId, "task.read");
+      assertTaskBriefVersion(dto.expectedUpdatedAt, task.updatedAt);
+    }
     const normalizedTitle =
       dto.title !== undefined ? this.normalizeTaskTitle(dto.title) : undefined;
     if (
@@ -1050,6 +1068,8 @@ export class TaskService {
           ...(dto.description !== undefined && {
             description: dto.description.trim() || null,
           }),
+          ...(brief !== undefined && { brief }),
+          ...(referenceUrls !== undefined && { referenceUrls }),
           ...(dto.workflowInstanceId !== undefined && {
             workflowInstanceId: dto.workflowInstanceId,
           }),
@@ -1086,6 +1106,11 @@ export class TaskService {
           entityId: id,
           details: {
             type: "TASK_UPDATE",
+            ...(changesBrief && {
+              briefChanged: task.brief !== updated.brief,
+              referencesChanged: JSON.stringify(task.referenceUrls) !== JSON.stringify(updated.referenceUrls),
+              referenceCount: updated.referenceUrls.length,
+            }),
             before: {
               title: task.title,
               description: task.description,

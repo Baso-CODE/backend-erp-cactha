@@ -272,7 +272,7 @@ model Quotation {
   amount      Decimal         @db.Decimal(15, 2)
   status      QuotationStatus @default(DRAFT)
 
-  pricingDocument Json?
+  pricingDocument  Json?
   documentIdentity QuotationDocumentIdentity?
 
   contracts    Contract[]
@@ -786,6 +786,9 @@ enum Priority {
 }
 
 model Task {
+  brief         String?  @db.Text
+  referenceUrls String[] @default([])
+
   id          String  @id @default(uuid())
   taskCode    String  @unique
   title       String
@@ -1471,21 +1474,21 @@ model PerformanceOAuthState {
 
 // Company profile and one authorized self-signing user. Only the current signer can upload an image.
 model QuotationIdentitySettings {
-  id String @id
-  version String
-  companyName String
-  address String @db.Text
-  email String
-  phone String
-  logoDataUrl String @db.Text
-  signatoryId String?
-  signatoryTitle String?
+  id               String  @id
+  version          String
+  companyName      String
+  address          String  @db.Text
+  email            String
+  phone            String
+  logoDataUrl      String  @db.Text
+  signatoryId      String?
+  signatoryTitle   String?
   signatureDataUrl String? @db.Text
 }
 
 // Separate from the quotation scalar fields so list/lead APIs do not expose signature images.
 model QuotationDocumentIdentity {
-  quotationId String @id
-  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
-  data Json
+  quotationId String    @id
+  quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  data        Json
 }
