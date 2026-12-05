@@ -342,6 +342,8 @@ model Client {
   approvalRequests    ApprovalRequest[]
   performanceMappings PerformanceMapping[]
 
+  serviceIds String[] @default([])
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }

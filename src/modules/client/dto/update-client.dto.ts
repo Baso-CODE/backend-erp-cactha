@@ -1,5 +1,10 @@
 import { ClientStatus } from "@prisma/client";
 import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
+  ValidateIf,
+  IsISO8601,
   IsEnum,
   IsOptional,
   IsString,
@@ -10,6 +15,17 @@ import {
 } from "class-validator";
 
 export class UpdateClientDTO {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(19)
+  @ArrayUnique()
+  @IsString({ each: true })
+  serviceIds?: string[];
+
+  @IsOptional()
+  @IsISO8601()
+  expectedUpdatedAt?: string;
+
   @IsString()
   @MinLength(2)
   @MaxLength(150)
