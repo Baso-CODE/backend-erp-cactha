@@ -12,6 +12,12 @@ import { QueryTaskDTO, SortOrder, TaskSortBy } from "../dto/query-task.dto";
 import { executeBulkTaskRequest, type BulkTaskRequest } from "../dto/bulk-task-request";
 import { UpdateTaskDTO } from "../dto/update-task.dto";
 
+import { assertTaskBriefVersion, normalizeTaskBrief, normalizeTaskReferences } from "./task-brief";
+
+import { clientReadWhere, taskClientFilter } from "./task-client-filter";
+
+import { withCommentCapabilities } from "./task-comment-thread";
+
 const taskInclude = {
   project: {
     select: {
@@ -46,7 +52,7 @@ const taskInclude = {
     select: {
       subtasks: true,
       checklists: true,
-      comments: true,
+      comments: { where: { deletedAt: null } },
       attachments: true,
     },
   },
@@ -137,16 +143,14 @@ const taskDetailInclude = {
         },
       },
     },
-    orderBy: {
-      createdAt: "asc",
-    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   },
   attachments: true,
   _count: {
     select: {
       subtasks: true,
       checklists: true,
-      comments: true,
+      comments: { where: { deletedAt: null } },
       attachments: true,
     },
   },
@@ -712,10 +716,28 @@ export class TaskService {
     };
   }
 
+  private async getTaskClientReadWhere(actorId: string): Promise<Prisma.ClientWhereInput> {
+    const scope = await this.accessScopeService.getPermissionScope(actorId, "client.read");
+    const teamIds = scope === AccessScope.TEAM
+      ? await this.accessScopeService.getTeamMemberIds(actorId) : [];
+    return clientReadWhere(scope, actorId, teamIds);
+  }
+
+  async getClientOptions(actorId: string) {
+    await this.buildAccessWhere(actorId, "task.read");
+    const where = await this.getTaskClientReadWhere(actorId);
+    return this.prisma.client.findMany({
+      where,
+      select: { id: true, companyName: true },
+      orderBy: [{ companyName: "asc" }, { id: "asc" }],
+    });
+  }
+
   async getAll(actorId: string, query: QueryTaskDTO) {
     const {
       search,
       projectId,
+      clientId,
       workflowInstanceId,
       assigneeId,
       parentTaskId,
@@ -730,7 +752,7 @@ export class TaskService {
     const accessWhere = await this.buildAccessWhere(actorId, "task.read");
 
     const where: Prisma.TaskWhereInput = {
-      AND: [accessWhere],
+      AND: [accessWhere, ...(clientId ? [taskClientFilter(clientId, await this.getTaskClientReadWhere(actorId))] : [])],
 
       ...(projectId && {
         projectId,
@@ -835,7 +857,26 @@ export class TaskService {
       throw new ApiError("Task tidak ditemukan atau tidak dapat diakses", 404);
     }
 
-    return task;
+    let canEditBrief = false;
+    try {
+      const updateWhere = await this.buildAccessWhere(actorId, "task.update");
+      canEditBrief = Boolean(await this.prisma.task.findFirst({
+        where: { AND: [{ id }, updateWhere] }, select: { id: true },
+      }));
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 403) throw error;
+    }
+    let canCreateComments = false;
+    try {
+      const createWhere = await this.buildAccessWhere(actorId, "task.comment.create");
+      canCreateComments = Boolean(await this.prisma.task.findFirst({
+        where: { AND: [{ id }, createWhere] }, select: { id: true },
+      }));
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 403) throw error;
+    }
+    const comments = await withCommentCapabilities(task.comments, actorId, this.accessScopeService);
+    return { ...task, comments, canEditBrief, canCreateComments };
   }
 
   async create(actorId: string, dto: CreateTaskDTO) {
@@ -993,6 +1034,13 @@ export class TaskService {
         400,
       );
     }
+    const changesBrief = dto.brief !== undefined || dto.referenceUrls !== undefined;
+    const brief = dto.brief === undefined ? undefined : normalizeTaskBrief(dto.brief);
+    const referenceUrls = dto.referenceUrls === undefined ? undefined : normalizeTaskReferences(dto.referenceUrls);
+    if (changesBrief) {
+      await this.getAccessibleTask(id, actorId, "task.read");
+      assertTaskBriefVersion(dto.expectedUpdatedAt, task.updatedAt);
+    }
     const normalizedTitle =
       dto.title !== undefined ? this.normalizeTaskTitle(dto.title) : undefined;
     if (
@@ -1050,6 +1098,8 @@ export class TaskService {
           ...(dto.description !== undefined && {
             description: dto.description.trim() || null,
           }),
+          ...(brief !== undefined && { brief }),
+          ...(referenceUrls !== undefined && { referenceUrls }),
           ...(dto.workflowInstanceId !== undefined && {
             workflowInstanceId: dto.workflowInstanceId,
           }),
@@ -1086,6 +1136,11 @@ export class TaskService {
           entityId: id,
           details: {
             type: "TASK_UPDATE",
+            ...(changesBrief && {
+              briefChanged: task.brief !== updated.brief,
+              referencesChanged: JSON.stringify(task.referenceUrls) !== JSON.stringify(updated.referenceUrls),
+              referenceCount: updated.referenceUrls.length,
+            }),
             before: {
               title: task.title,
               description: task.description,

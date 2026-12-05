@@ -46,6 +46,12 @@ export class TaskRoute {
       this.taskController.getActivity,
     );
     this.router.get(
+      "/client-options",
+      requirePermissions("task.read", "client.read"),
+      this.taskController.getClientOptions,
+    );
+
+    this.router.get(
       "/:id",
       requirePermissions("task.read"),
       this.taskController.getById,

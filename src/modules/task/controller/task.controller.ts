@@ -48,6 +48,15 @@ export class TaskController {
     }
   };
 
+  getClientOptions = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const actorId = (req as any).user.id;
+      const data = await this.taskService.getClientOptions(actorId);
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.status(200).json({ success: true, message: "Pilihan klien berhasil diambil", data });
+    } catch (error) { next(error); }
+  };
+
   getAll = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const actorId = (req as any).user.id;

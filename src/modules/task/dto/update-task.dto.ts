@@ -1,6 +1,7 @@
 import { Priority, TaskStatus } from "@prisma/client";
 import { Type } from "class-transformer";
 import {
+  Allow,
   IsDate,
   IsEnum,
   IsNumber,
@@ -13,6 +14,16 @@ import {
 } from "class-validator";
 
 export class UpdateTaskDTO {
+  // Raw fields validated in TaskService, including null and array elements.
+  @Allow()
+  brief?: string | null;
+
+  @Allow()
+  referenceUrls?: string[];
+
+  @Allow()
+  expectedUpdatedAt?: string;
+
   @IsOptional()
   @IsString()
   @MinLength(2)

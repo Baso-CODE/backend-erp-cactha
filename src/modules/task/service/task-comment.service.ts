@@ -8,6 +8,8 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { CreateTaskCommentDTO } from "../dto/create-task-comment.dto";
 import { UpdateTaskCommentDTO } from "../dto/update-task-comment.dto";
 
+import { assertReplyParent, canMutateComment, normalizeCommentText, withCommentCapabilities } from "./task-comment-thread";
+
 const commentInclude = {
   user: {
     select: {
@@ -142,35 +144,28 @@ export class TaskCommentService {
       throw new ApiError("Komentar tidak ditemukan", 404);
     }
 
-    if (scope === AccessScope.ALL) {
-      return comment;
+    await this.getAccessibleTask(comment.taskId, actorId, "task.read");
+    if (comment.deletedAt) throw new ApiError("Komentar telah dihapus.", 409);
+    if (!canMutateComment(scope, actorId, comment.userId)) {
+      throw new ApiError("Anda tidak memiliki izin mengubah atau menghapus komentar ini.", 403);
     }
-
-    if (comment.userId !== actorId) {
-      throw new ApiError(
-        "Anda hanya dapat mengubah atau menghapus komentar sendiri",
-        403,
-      );
-    }
-
     return comment;
   }
 
   async getAll(taskId: string, actorId: string) {
     await this.getAccessibleTask(taskId, actorId, "task.read");
 
-    return this.prisma.taskComment.findMany({
-      where: {
-        taskId,
-      },
+    const comments = await this.prisma.taskComment.findMany({
+      where: { taskId },
       include: commentInclude,
-      orderBy: {
-        createdAt: "asc",
-      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
+    return withCommentCapabilities(comments, actorId, this.accessScopeService);
   }
 
   async create(taskId: string, actorId: string, dto: CreateTaskCommentDTO) {
+    const text = normalizeCommentText(dto.comment);
+    await this.getAccessibleTask(taskId, actorId, "task.read");
     const task = await this.getAccessibleTask(
       taskId,
       actorId,
@@ -178,11 +173,22 @@ export class TaskCommentService {
     );
 
     return this.prisma.$transaction(async (tx) => {
+      const parentCommentId = dto.parentCommentId ?? null;
+      if (parentCommentId !== null) {
+        // Serialize reply creation with deletion of the same parent.
+        await tx.$queryRaw`SELECT "id" FROM "TaskComment" WHERE "id" = ${parentCommentId} AND "taskId" = ${taskId} FOR UPDATE`;
+        const parent = await tx.taskComment.findFirst({
+          where: { id: parentCommentId, taskId },
+          select: { taskId: true, parentCommentId: true, deletedAt: true },
+        });
+        assertReplyParent(parent, taskId);
+      }
       const comment = await tx.taskComment.create({
         data: {
           taskId,
           userId: actorId,
-          comment: dto.comment.trim(),
+          comment: text,
+          parentCommentId,
         },
         include: commentInclude,
       });
@@ -196,6 +202,7 @@ export class TaskCommentService {
           details: {
             type: "COMMENT",
             commentId: comment.id,
+            parentCommentId: comment.parentCommentId,
             comment: comment.comment,
           },
         },
@@ -229,6 +236,7 @@ export class TaskCommentService {
               projectId: task.projectId,
               commentId: comment.id,
               commenterId: actorId,
+              parentCommentId: comment.parentCommentId,
             },
           },
           tx,
@@ -239,19 +247,19 @@ export class TaskCommentService {
     });
   }
   async update(id: string, actorId: string, dto: UpdateTaskCommentDTO) {
-    const existing = await this.getCommentForMutation(
-      id,
-      actorId,
-      "task.comment.update",
-    );
+    const text = normalizeCommentText(dto.comment);
+    await this.getCommentForMutation(id, actorId, "task.comment.update");
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "TaskComment" WHERE "id" = ${id} FOR UPDATE`;
+      const existing = await tx.taskComment.findUnique({ where: { id } });
+      if (!existing || existing.deletedAt) throw new ApiError("Komentar telah dihapus.", 409);
       const comment = await tx.taskComment.update({
         where: {
           id,
         },
         data: {
-          comment: dto.comment.trim(),
+          comment: text,
         },
         include: commentInclude,
       });
@@ -265,6 +273,7 @@ export class TaskCommentService {
           details: {
             type: "COMMENT",
             commentId: comment.id,
+            parentCommentId: comment.parentCommentId,
             before: {
               comment: existing.comment,
             },
@@ -280,13 +289,13 @@ export class TaskCommentService {
   }
 
   async delete(id: string, actorId: string) {
-    const comment = await this.getCommentForMutation(
-      id,
-      actorId,
-      "task.comment.delete",
-    );
+    await this.getCommentForMutation(id, actorId, "task.comment.delete");
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "TaskComment" WHERE "id" = ${id} FOR UPDATE`;
+      const comment = await tx.taskComment.findUnique({ where: { id } });
+      if (!comment || comment.deletedAt) throw new ApiError("Komentar telah dihapus.", 409);
+      const hasReplies = !comment.parentCommentId && (await tx.taskComment.count({ where: { parentCommentId: id } })) > 0;
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -296,16 +305,18 @@ export class TaskCommentService {
           details: {
             type: "COMMENT",
             commentId: comment.id,
+            parentCommentId: comment.parentCommentId,
+            retainedThread: hasReplies,
             comment: comment.comment,
           },
         },
       });
 
-      await tx.taskComment.delete({
-        where: {
-          id,
-        },
-      });
+      if (hasReplies) {
+        await tx.taskComment.update({ where: { id }, data: { comment: "", deletedAt: new Date() } });
+      } else {
+        await tx.taskComment.delete({ where: { id } });
+      }
 
       return {
         message: "Komentar berhasil dihapus",

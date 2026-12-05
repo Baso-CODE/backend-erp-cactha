@@ -5,6 +5,7 @@ import { AccessScopeService } from "../../helpers/access-scope.service";
 import { ApiError } from "../../utils/api-error";
 import { PrismaService } from "../prisma/prisma.service";
 import { UserEligibilityService } from "../rbac/user-eligibility.service";
+import { validateClientServiceIds } from "./client-service-catalog";
 import { CreateClientDTO } from "./dto/create-client.dto";
 import { QueryClientDTO } from "./dto/query-client.dto";
 import { UpdateClientDTO } from "./dto/update-client.dto";
@@ -60,6 +61,12 @@ export class ClientService {
           403,
         );
     }
+  }
+
+  private parseServiceIds(value: unknown): string[] {
+    const result = validateClientServiceIds(value);
+    if (!result.ok) throw new ApiError(result.message, 400);
+    return result.ids;
   }
 
   async getAllClients(query: QueryClientDTO, actorId: string) {
@@ -215,6 +222,7 @@ export class ClientService {
   }
 
   async createClient(data: CreateClientDTO, actorId: string) {
+    const serviceIds = data.serviceIds === undefined ? [] : this.parseServiceIds(data.serviceIds);
     await this.validateAccountManager(data.accountManagerId);
 
     if (data.sourceLeadId) {
@@ -281,6 +289,7 @@ export class ClientService {
           status: data.status ?? "ACTIVE",
           accountManagerId: data.accountManagerId,
           sourceLeadId: data.sourceLeadId,
+          serviceIds,
         },
         include: {
           accountManager: {
@@ -313,6 +322,7 @@ export class ClientService {
             status: client.status,
             accountManagerId: client.accountManagerId,
             sourceLeadId: client.sourceLeadId,
+            serviceIds: client.serviceIds,
           },
         },
       });
@@ -322,16 +332,28 @@ export class ClientService {
   }
   async updateClient(id: string, data: UpdateClientDTO, actorId: string) {
     const accessWhere = await this.getAccessWhere(actorId, "client.read");
+    const updateWhere = await this.getAccessWhere(actorId, "client.update");
+    const serviceIds = data.serviceIds === undefined ? undefined : this.parseServiceIds(data.serviceIds);
 
     const existing = await this.prisma.client.findFirst({
       where: {
         id,
-        ...accessWhere,
+        AND: [accessWhere, updateWhere],
       },
     });
 
     if (!existing) {
-      throw new Error("Client tidak ditemukan atau Anda tidak memiliki akses.");
+      throw new ApiError("Client tidak ditemukan atau Anda tidak memiliki akses edit.", 404);
+    }
+
+    if (serviceIds !== undefined) {
+      if (typeof data.expectedUpdatedAt !== "string" ||
+          !Number.isFinite(Date.parse(data.expectedUpdatedAt))) {
+        throw new ApiError("Versi client wajib diisi saat mengubah layanan.", 400);
+      }
+      if (Date.parse(data.expectedUpdatedAt) !== existing.updatedAt.getTime()) {
+        throw new ApiError("Client telah berubah. Muat ulang sebelum mengubah layanan.", 409);
+      }
     }
 
     if (
@@ -349,8 +371,11 @@ export class ClientService {
       const updated = await tx.client.update({
         where: {
           id,
+          AND: [accessWhere, updateWhere],
+          ...(serviceIds !== undefined && { updatedAt: existing.updatedAt }),
         },
         data: {
+          ...(serviceIds !== undefined && { serviceIds: { set: serviceIds } }),
           ...(data.companyName !== undefined && {
             companyName: data.companyName,
           }),
@@ -382,6 +407,11 @@ export class ClientService {
             },
           },
         },
+      }).catch((error: unknown) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+          throw new ApiError("Client telah berubah atau akses edit tidak lagi tersedia. Muat ulang.", 409);
+        }
+        throw error;
       });
 
       await tx.auditLog.create({
@@ -399,6 +429,7 @@ export class ClientService {
               address: existing.address,
               status: existing.status,
               accountManagerId: existing.accountManagerId,
+              serviceIds: existing.serviceIds,
             },
             after: {
               companyName: updated.companyName,
@@ -408,6 +439,7 @@ export class ClientService {
               address: updated.address,
               status: updated.status,
               accountManagerId: updated.accountManagerId,
+              serviceIds: updated.serviceIds,
             },
           },
         },
