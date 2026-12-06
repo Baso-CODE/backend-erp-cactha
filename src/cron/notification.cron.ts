@@ -1,8 +1,10 @@
 import cron from "node-cron";
+import { initializeProjectDeadlineCron } from "./project-deadline.cron";
 import { container } from "tsyringe";
 import { NotificationService } from "../modules/notification/notification.service";
 
 export function initializeNotificationCron(): void {
+  initializeProjectDeadlineCron();
   cron.schedule("0 * * * *", async () => {
     try {
       const notificationService = container.resolve(NotificationService);
