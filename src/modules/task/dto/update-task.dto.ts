@@ -19,6 +19,9 @@ export class UpdateTaskDTO {
   brief?: string | null;
 
   @Allow()
+  briefDocument?: unknown;
+
+  @Allow()
   referenceUrls?: string[];
 
   @Allow()

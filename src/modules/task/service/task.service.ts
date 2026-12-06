@@ -13,6 +13,7 @@ import { executeBulkTaskRequest, type BulkTaskRequest } from "../dto/bulk-task-r
 import { UpdateTaskDTO } from "../dto/update-task.dto";
 
 import { assertTaskBriefVersion, normalizeTaskBrief, normalizeTaskReferences } from "./task-brief";
+import { normalizeBriefDocument, briefImageIds, assertBriefImageAttachments } from "./brief-document";
 
 import { clientReadWhere, taskClientFilter } from "./task-client-filter";
 
@@ -821,6 +822,7 @@ export class TaskService {
       this.prisma.task.findMany({
         where,
         include: taskInclude,
+        omit: { briefDocument: true },
         orderBy,
         skip,
         take: limit,
@@ -876,7 +878,7 @@ export class TaskService {
       if (!(error instanceof ApiError) || error.status !== 403) throw error;
     }
     const comments = await withCommentCapabilities(task.comments, actorId, this.accessScopeService);
-    return { ...task, comments, canEditBrief, canCreateComments };
+    return { ...task, comments, canEditBrief, canCreateComments, supportsCommentMentions: true };
   }
 
   async create(actorId: string, dto: CreateTaskDTO) {
@@ -1034,8 +1036,24 @@ export class TaskService {
         400,
       );
     }
-    const changesBrief = dto.brief !== undefined || dto.referenceUrls !== undefined;
-    const brief = dto.brief === undefined ? undefined : normalizeTaskBrief(dto.brief);
+    const changesBrief = dto.brief !== undefined || dto.referenceUrls !== undefined || dto.briefDocument !== undefined;
+    let brief = dto.brief === undefined ? undefined : normalizeTaskBrief(dto.brief);
+    let briefDocument: Prisma.InputJsonValue | typeof Prisma.DbNull | undefined;
+    let imageAttachmentIds: string[] = [];
+    if (dto.briefDocument !== undefined) {
+      if (dto.brief !== undefined) throw new ApiError("Kirim brief atau briefDocument, bukan keduanya.", 400);
+      try {
+        const normalized = normalizeBriefDocument(dto.briefDocument);
+        brief = normalized.plain;
+        imageAttachmentIds = briefImageIds(normalized.document);
+        briefDocument = normalized.document === null ? Prisma.DbNull : normalized.document as unknown as Prisma.InputJsonValue;
+      } catch (error) {
+        throw new ApiError(error instanceof Error ? error.message : "Format brief tidak valid.", 400);
+      }
+    } else if (brief !== undefined && brief !== task.brief) {
+      // Legacy clients still work; changed plain text must not leave a stale rich document.
+      briefDocument = Prisma.DbNull;
+    }
     const referenceUrls = dto.referenceUrls === undefined ? undefined : normalizeTaskReferences(dto.referenceUrls);
     if (changesBrief) {
       await this.getAccessibleTask(id, actorId, "task.read");
@@ -1075,6 +1093,15 @@ export class TaskService {
 
       await this.assertTaskUnchanged(tx, task);
 
+      if (imageAttachmentIds.length) {
+        const images = await tx.attachment.findMany({
+          where: { taskId: id, id: { in: imageAttachmentIds } },
+          select: { id: true, fileType: true, fileUrl: true },
+        });
+        try { assertBriefImageAttachments(imageAttachmentIds, images); }
+        catch (error) { throw new ApiError(error instanceof Error ? error.message : "Gambar brief tidak valid.", 400); }
+      }
+
       const statusChanged =
         dto.status !== undefined && dto.status !== task.status;
 
@@ -1099,6 +1126,7 @@ export class TaskService {
             description: dto.description.trim() || null,
           }),
           ...(brief !== undefined && { brief }),
+          ...(briefDocument !== undefined && { briefDocument }),
           ...(referenceUrls !== undefined && { referenceUrls }),
           ...(dto.workflowInstanceId !== undefined && {
             workflowInstanceId: dto.workflowInstanceId,
@@ -1137,7 +1165,7 @@ export class TaskService {
           details: {
             type: "TASK_UPDATE",
             ...(changesBrief && {
-              briefChanged: task.brief !== updated.brief,
+              briefChanged: task.brief !== updated.brief || JSON.stringify(task.briefDocument) !== JSON.stringify(updated.briefDocument),
               referencesChanged: JSON.stringify(task.referenceUrls) !== JSON.stringify(updated.referenceUrls),
               referenceCount: updated.referenceUrls.length,
             }),

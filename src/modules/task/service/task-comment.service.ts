@@ -9,6 +9,8 @@ import { CreateTaskCommentDTO } from "../dto/create-task-comment.dto";
 import { UpdateTaskCommentDTO } from "../dto/update-task-comment.dto";
 
 import { assertReplyParent, canMutateComment, normalizeCommentText, withCommentCapabilities } from "./task-comment-thread";
+import { normalizeMentionDraft, readMentions, newMentionIds, mergeMentionRecipients, type Mention } from "./comment-mentions";
+import { assertMentionTargets, findMentionOptions } from "./task-mention-access";
 
 const commentInclude = {
   user: {
@@ -152,6 +154,46 @@ export class TaskCommentService {
     return comment;
   }
 
+  async getMentionOptions(taskId: string, actorId: string, rawQuery: unknown) {
+    if (rawQuery !== undefined && (typeof rawQuery !== "string" || rawQuery.length > 100)) throw new ApiError("Pencarian mention tidak valid.", 400);
+    const task = await this.getAccessibleTask(taskId, actorId, "task.read");
+    let canSearch = false;
+    try {
+      await this.getAccessibleTask(taskId, actorId, "task.comment.create");
+      canSearch = true;
+    } catch (error) {
+      if (!(error instanceof ApiError) || ![403, 404].includes(error.status)) throw error;
+    }
+    if (!canSearch) {
+      try {
+        const scope = await this.accessScopeService.getPermissionScope(actorId, "task.comment.update");
+        canSearch = scope === AccessScope.ALL || ([AccessScope.OWN, AccessScope.TEAM, AccessScope.PROJECT] as AccessScope[]).includes(scope) && Boolean(await this.prisma.taskComment.findFirst({ where: { taskId, userId: actorId, deletedAt: null }, select: { id: true } }));
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 403) throw error;
+      }
+    }
+    if (!canSearch) throw new ApiError("Anda tidak memiliki izin mencari user untuk mention pada task ini.", 403);
+    return findMentionOptions(this.prisma, task, typeof rawQuery === "string" ? rawQuery.trim() : "");
+  }
+
+  private normalizeMentions(raw: string, value: unknown): Mention[] {
+    try { return normalizeMentionDraft(raw, value).mentions; }
+    catch (error) { throw new ApiError(error instanceof Error ? error.message : "Mention tidak valid.", 400); }
+  }
+
+  private async notifyMention(tx: Prisma.TransactionClient, input: { userId: string; actorId: string; authorName: string; taskId: string; taskCode: string; taskTitle: string; projectId: string; commentId: string; parentCommentId: string | null }) {
+    await this.notificationService.create({
+      recipientId: input.userId,
+      type: "TASK_COMMENTED",
+      title: "Anda disebut dalam diskusi task",
+      message: `${input.authorName} menyebut Anda pada ${input.taskCode} - ${input.taskTitle}`,
+      entity: "Task",
+      entityId: input.taskId,
+      actionUrl: `/internal/tasks?q=${encodeURIComponent(input.taskCode)}`,
+      metadata: { taskCode: input.taskCode, projectId: input.projectId, commentId: input.commentId, commenterId: input.actorId, parentCommentId: input.parentCommentId, mention: true },
+    }, tx);
+  }
+
   async getAll(taskId: string, actorId: string) {
     await this.getAccessibleTask(taskId, actorId, "task.read");
 
@@ -165,6 +207,7 @@ export class TaskCommentService {
 
   async create(taskId: string, actorId: string, dto: CreateTaskCommentDTO) {
     const text = normalizeCommentText(dto.comment);
+    const mentions = this.normalizeMentions(dto.comment, dto.mentions === undefined ? [] : dto.mentions);
     await this.getAccessibleTask(taskId, actorId, "task.read");
     const task = await this.getAccessibleTask(
       taskId,
@@ -183,11 +226,17 @@ export class TaskCommentService {
         });
         assertReplyParent(parent, taskId);
       }
+      if (mentions.length) {
+        const currentTask = await tx.task.findUnique({ where: { id: taskId }, select: { assigneeId: true, project: { select: { projectManagerId: true } } } });
+        if (!currentTask) throw new ApiError("Task tidak ditemukan.", 404);
+        await assertMentionTargets(tx, currentTask, [], mentions);
+      }
       const comment = await tx.taskComment.create({
         data: {
           taskId,
           userId: actorId,
           comment: text,
+          mentions: mentions as unknown as Prisma.InputJsonValue,
           parentCommentId,
         },
         include: commentInclude,
@@ -204,6 +253,7 @@ export class TaskCommentService {
             commentId: comment.id,
             parentCommentId: comment.parentCommentId,
             comment: comment.comment,
+            mentionUserIds: [...new Set(mentions.map(m => m.userId))],
           },
         },
       });
@@ -221,7 +271,12 @@ export class TaskCommentService {
         recipients.add(task.project.projectManagerId);
       }
 
-      for (const recipientId of recipients) {
+      const mentionIds = newMentionIds([], mentions, actorId);
+      for (const { userId: recipientId, mentioned } of mergeMentionRecipients([...recipients], mentionIds, actorId)) {
+        if (mentioned) {
+          await this.notifyMention(tx, { userId: recipientId, actorId, authorName: comment.user.name, taskId: task.id, taskCode: task.taskCode, taskTitle: task.title, projectId: task.projectId, commentId: comment.id, parentCommentId: comment.parentCommentId });
+          continue;
+        }
         await this.notificationService.create(
           {
             recipientId,
@@ -254,12 +309,23 @@ export class TaskCommentService {
       await tx.$queryRaw`SELECT "id" FROM "TaskComment" WHERE "id" = ${id} FOR UPDATE`;
       const existing = await tx.taskComment.findUnique({ where: { id } });
       if (!existing || existing.deletedAt) throw new ApiError("Komentar telah dihapus.", 409);
+      if (dto.expectedUpdatedAt !== undefined) {
+        if (typeof dto.expectedUpdatedAt !== "string" || !Number.isFinite(Date.parse(dto.expectedUpdatedAt))) throw new ApiError("Versi komentar tidak valid.", 400);
+        if (Date.parse(dto.expectedUpdatedAt) !== existing.updatedAt.getTime()) throw new ApiError("Komentar telah berubah. Muat ulang sebelum menyimpan.", 409);
+      }
+      const previous = readMentions(existing.comment, existing.mentions);
+      // Legacy clients preserve metadata on no-op edits, otherwise clear stale offsets.
+      const mentions = dto.mentions === undefined ? (existing.comment === text ? previous : []) : this.normalizeMentions(dto.comment, dto.mentions);
+      const currentTask = await tx.task.findUnique({ where: { id: existing.taskId }, select: { id: true, taskCode: true, title: true, projectId: true, assigneeId: true, project: { select: { projectManagerId: true } } } });
+      if (!currentTask) throw new ApiError("Task tidak ditemukan.", 404);
+      await assertMentionTargets(tx, currentTask, previous, mentions);
       const comment = await tx.taskComment.update({
         where: {
           id,
         },
         data: {
           comment: text,
+          mentions: mentions as unknown as Prisma.InputJsonValue,
         },
         include: commentInclude,
       });
@@ -276,14 +342,23 @@ export class TaskCommentService {
             parentCommentId: comment.parentCommentId,
             before: {
               comment: existing.comment,
+              mentionUserIds: [...new Set(previous.map(m => m.userId))],
             },
             after: {
               comment: comment.comment,
+              mentionUserIds: [...new Set(mentions.map(m => m.userId))],
             },
           },
         },
       });
 
+      const newRecipients = newMentionIds(previous, mentions, actorId);
+      if (newRecipients.length) {
+        const actor = await tx.user.findUnique({ where: { id: actorId }, select: { name: true } });
+        for (const userId of newRecipients) {
+          await this.notifyMention(tx, { userId, actorId, authorName: actor?.name ?? "Anggota tim", taskId: currentTask.id, taskCode: currentTask.taskCode, taskTitle: currentTask.title, projectId: currentTask.projectId, commentId: comment.id, parentCommentId: comment.parentCommentId });
+        }
+      }
       return comment;
     });
   }
@@ -313,7 +388,7 @@ export class TaskCommentService {
       });
 
       if (hasReplies) {
-        await tx.taskComment.update({ where: { id }, data: { comment: "", deletedAt: new Date() } });
+        await tx.taskComment.update({ where: { id }, data: { comment: "", mentions: Prisma.DbNull, deletedAt: new Date() } });
       } else {
         await tx.taskComment.delete({ where: { id } });
       }
