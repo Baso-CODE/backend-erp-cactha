@@ -25,6 +25,7 @@ import { InvoiceRouter } from "./modules/invoice/invoice.router";
 import { LeadRouter } from "./modules/lead/lead.router";
 import { MasterServiceRouter } from "./modules/master-service/master-service.router";
 import { NotificationRouter } from "./modules/notification/notification.router";
+import { EmailManagementRouter } from "./modules/email/email-management.router";
 import { PaymentRouter } from "./modules/payment/payment.route";
 import { registerPerformanceProviders } from "./modules/performance/providers/register-performance-providers";
 import { PerformanceConnectionRouter } from "./modules/performance/route/performance-connection.route";
@@ -182,6 +183,7 @@ export default class App {
     this.app.use("/", taskCommentRoute.router);
     this.app.use("/", taskAttachmentRoute.router);
     this.app.use("/notifications", notificationRouter.getRouter());
+    this.app.use("/email-deliveries", container.resolve(EmailManagementRouter).getRouter());
     this.app.use("/teams", teamRouter.router);
     this.app.use("/client", clientPortalRouter.getRouter());
     this.app.use("/invoices", invoiceRouter.getRouter());
