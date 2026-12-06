@@ -790,6 +790,7 @@ enum Priority {
 model Task {
   brief         String?  @db.Text
   referenceUrls String[] @default([])
+  briefDocument Json?
 
   id          String  @id @default(uuid())
   taskCode    String  @unique
@@ -857,6 +858,7 @@ model TaskComment {
   user   User   @relation("TaskCommentAuthor", fields: [userId], references: [id])
 
   comment String @db.Text
+  mentions Json?
 
   parentCommentId String?
   parentComment   TaskComment?  @relation("TaskCommentThread", fields: [parentCommentId], references: [id], onDelete: NoAction, onUpdate: NoAction)

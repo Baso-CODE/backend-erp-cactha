@@ -23,6 +23,12 @@ export class TaskCommentRoute {
     this.router.use(authenticateToken);
 
     this.router.get(
+      "/tasks/:taskId/mention-options",
+      requirePermissions("task.read"),
+      this.taskCommentController.getMentionOptions,
+    );
+
+    this.router.get(
       "/tasks/:taskId/comments",
       requirePermissions("task.read"),
       this.taskCommentController.getAll,

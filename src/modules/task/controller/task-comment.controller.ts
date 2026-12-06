@@ -13,6 +13,16 @@ export class TaskCommentController {
     private readonly taskCommentService: TaskCommentService,
   ) {}
 
+  getMentionOptions = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const actorId = (req as any).user.id;
+      const taskId = getStringParam(req.params.taskId);
+      const data = await this.taskCommentService.getMentionOptions(taskId, actorId, req.query.q);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json({ success: true, data });
+    } catch (error) { next(error); }
+  };
+
   getAll = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const actorId = (req as any).user.id;
