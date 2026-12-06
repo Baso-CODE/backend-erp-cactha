@@ -1,3 +1,4 @@
+import { renderProjectDeadlineHtml } from "./project-deadline.template";
 import type { DeadlineConfig } from "./project-deadline.config";
 import type { EmailInput } from "./email-payload";
 import { normalizeEmail } from "./email-config";
@@ -54,5 +55,16 @@ export function planDeadline(project: DeadlineProject, now: Date, config: Deadli
     `View project: ${config.appUrl}/internal/projects/${encodeURIComponent(project.id)}`, "",
     "This is an automated reminder from Catha ERP. Please review the project progress.",
   ].join("\n");
-  return { kind: DEADLINE_KIND, entityId: project.id, eventKey: `deadline:v1:${date}:${label}`, to, subject, text };
+  const html = renderProjectDeadlineHtml({
+    days,
+    greeting: config.recipientMode === "monitor" ? "Catha Digital Team" : project.projectManager.name,
+    projectCode: project.projectCode,
+    projectName: project.name,
+    clientName: project.client.companyName,
+    managerName: project.projectManager.name + (project.projectManager.isActive ? "" : " (inactive)"),
+    deadline: date,
+    status: project.status,
+    projectUrl: `${config.appUrl}/internal/projects/${encodeURIComponent(project.id)}`,
+  });
+  return { kind: DEADLINE_KIND, entityId: project.id, eventKey: `deadline:v1:${date}:${label}`, to, subject, text, html };
 }
