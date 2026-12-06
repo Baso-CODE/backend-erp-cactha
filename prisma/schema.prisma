@@ -1501,3 +1501,37 @@ model QuotationDocumentIdentity {
   quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
   data        Json
 }
+
+// Email delivery outbox (E2)
+enum EmailDeliveryStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  UNKNOWN
+}
+
+model EmailDelivery {
+  id                String              @id @default(uuid())
+  deduplicationKey  String              @unique
+  payloadHash       String
+  kind              String
+  entityId          String?
+  mode              String
+  intendedRecipient String
+  recipient         String
+  subject           String
+  textBody          String              @db.Text
+  htmlBody          String?             @db.Text
+  status            EmailDeliveryStatus @default(PENDING)
+  attempts          Int                 @default(0)
+  startedAt         DateTime?
+  sentAt            DateTime?
+  smtpMessageId     String?
+  lastError         String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([status, createdAt])
+  @@index([kind, entityId])
+}
