@@ -18,6 +18,8 @@ import { normalizeBriefDocument, briefImageIds, assertBriefImageAttachments } fr
 import { clientReadWhere, taskClientFilter } from "./task-client-filter";
 
 import { withCommentCapabilities } from "./task-comment-thread";
+import { readCustomFields, readCustomValues, writeCustomField, customFieldPeople, writeCustomValues, lockCustomFields } from "./task-custom-fields";
+import { customQueryPlan, customSortedIds, customListInclude } from "./custom-field-query";
 
 const taskInclude = {
   project: {
@@ -818,6 +820,24 @@ export class TaskService {
 
     const orderBy = this.buildTaskOrderBy(sortBy, sortOrder);
 
+    if (query.includeCustomFields === "true" || query.customFilters || query.customSortId) {
+      return this.prisma.$transaction(async tx => {
+        const fields = await tx.taskCustomField.findMany({ where: { archivedAt: null } });
+        const plan = customQueryPlan(fields, query.customFilters, query.customSortId, query.customSortOrder ?? SortOrder.ASC, where);
+        const total = await tx.task.count({ where: plan.where });
+        const ids = plan.sort ? await customSortedIds(tx, plan.where, plan.sort.id, plan.order, skip, limit) : null;
+        const rows = await tx.task.findMany({
+          where: ids ? { AND: [plan.where, { id: { in: ids } }] } : plan.where,
+          include: { ...taskInclude, customFieldValues: customListInclude },
+          omit: { briefDocument: true },
+          ...(ids ? {} : { orderBy, skip, take: limit }),
+        });
+        const byId = new Map(rows.map(row => [row.id, row]));
+        const data = ids ? ids.flatMap(id => { const row = byId.get(id); return row ? [row] : []; }) : rows;
+        return { data, meta: { total, page, limit, totalPages: total === 0 ? 0 : Math.ceil(total / limit) } };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }
+
     const [data, total] = await this.prisma.$transaction([
       this.prisma.task.findMany({
         where,
@@ -842,6 +862,49 @@ export class TaskService {
         totalPages: total === 0 ? 0 : Math.ceil(total / limit),
       },
     };
+  }
+
+  private async canManageCustomFields(actorId: string) {
+    try { return (await this.accessScopeService.getPermissionScope(actorId, "task.manage")) === AccessScope.ALL; }
+    catch (error) { if (error instanceof ApiError && error.status === 403) return false; throw error; }
+  }
+
+  async getCustomFieldCatalog(actorId: string) {
+    await this.buildAccessWhere(actorId, "task.read");
+    const canManage = await this.canManageCustomFields(actorId);
+    return { canManage, fields: await readCustomFields(this.prisma, canManage) };
+  }
+
+  async saveCustomField(actorId: string, body: unknown, fieldId?: string) {
+    await this.buildAccessWhere(actorId, "task.read");
+    if (!(await this.canManageCustomFields(actorId))) throw new ApiError("Pengelolaan field membutuhkan task.manage dengan scope ALL.", 403);
+    return writeCustomField(this.prisma, actorId, body, fieldId);
+  }
+
+  async getTaskCustomFields(taskId: string, actorId: string) {
+    const task = await this.getAccessibleTask(taskId, actorId, "task.read");
+    const catalog = await this.getCustomFieldCatalog(actorId);
+    let canEdit = false;
+    try { await this.getAccessibleTask(taskId, actorId, "task.update"); canEdit = true; }
+    catch (error) { if (!(error instanceof ApiError) || ![403,404].includes(error.status)) throw error; }
+    return { ...catalog, canEdit, updatedAt: task.updatedAt, values: await readCustomValues(this.prisma, taskId) };
+  }
+
+  async getCustomFieldPeople(taskId: string, actorId: string, query: unknown) {
+    await this.getAccessibleTask(taskId, actorId, "task.read");
+    const task = await this.getAccessibleTask(taskId, actorId, "task.update");
+    return customFieldPeople(this.prisma, task, query);
+  }
+
+  async saveTaskCustomFields(taskId: string, actorId: string, body: unknown) {
+    await this.getAccessibleTask(taskId, actorId, "task.read");
+    const task = await this.getAccessibleTask(taskId, actorId, "task.update");
+    return this.prisma.$transaction(async tx => {
+      await lockCustomFields(tx);
+      await this.lockTaskProject(tx, task.projectId);
+      await this.assertTaskUnchanged(tx, task);
+      return writeCustomValues(tx, actorId, task, body);
+    });
   }
 
   async getById(id: string, actorId: string) {

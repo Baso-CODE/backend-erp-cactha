@@ -788,6 +788,7 @@ enum Priority {
 }
 
 model Task {
+  customFieldValues TaskCustomFieldValue[]
   brief         String?  @db.Text
   referenceUrls String[] @default([])
   briefDocument Json?
@@ -1537,4 +1538,39 @@ model EmailDelivery {
 
   @@index([status, createdAt])
   @@index([kind, entityId])
+}
+
+model TaskCustomField {
+  id         String   @id @default(uuid())
+  name       String
+  nameKey    String   @unique
+  type       String
+  systemKey  String?  @unique
+  options    Json
+  archivedAt DateTime?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  values     TaskCustomFieldValue[]
+  @@index([archivedAt, createdAt])
+}
+
+model TaskCustomFieldValue {
+  taskId       String
+  fieldId      String
+  task         Task            @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  field        TaskCustomField @relation(fields: [fieldId], references: [id], onDelete: Restrict)
+  value        Json
+  textValue    String? @db.Text
+  numberValue  Float?
+  dateValue    String?
+  booleanValue Boolean?
+  personId     String?
+  optionIds    String[] @default([])
+  updatedAt    DateTime @updatedAt
+  @@id([taskId, fieldId])
+  @@index([fieldId, numberValue])
+  @@index([fieldId, dateValue])
+  @@index([fieldId, booleanValue])
+  @@index([fieldId, personId])
+  @@index([optionIds], type: Gin)
 }
