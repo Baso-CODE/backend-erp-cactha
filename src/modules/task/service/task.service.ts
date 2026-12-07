@@ -23,6 +23,7 @@ import { clientReadWhere, taskClientFilter } from "./task-client-filter";
 import { withCommentCapabilities } from "./task-comment-thread";
 import { readCustomFields, readCustomValues, writeCustomField, customFieldPeople, writeCustomValues, lockCustomFields } from "./task-custom-fields";
 import { customQueryPlan, customSortedIds, customListInclude } from "./custom-field-query";
+import { calendarRangeConstraint } from "./calendar-contract";
 
 const taskInclude = {
   project: {
@@ -840,10 +841,18 @@ export class TaskService {
 
     const orderBy = this.buildTaskOrderBy(sortBy, sortOrder);
 
-    if (query.includeCustomFields === "true" || query.customFilters || query.customSortId) {
+    if (query.includeCustomFields === "true" || query.customFilters || query.customSortId || query.calendarMonth !== undefined) {
       return this.prisma.$transaction(async tx => {
         const fields = await tx.taskCustomField.findMany({ where: { archivedAt: null } });
-        const plan = customQueryPlan(fields, query.customFilters, query.customSortId, query.customSortOrder ?? SortOrder.ASC, where);
+        let filteredWhere = where;
+        if (query.calendarMonth !== undefined) {
+          let constraint: ReturnType<typeof calendarRangeConstraint>;
+          try { constraint = calendarRangeConstraint(query.calendarMonth, fields); }
+          catch (error) { throw new ApiError(error instanceof Error ? error.message : "Bulan kalender tidak valid.", 400); }
+          if (!constraint) throw new ApiError("Publication Date belum tersedia. Hubungi administrator.", 409);
+          filteredWhere = { AND: [where, constraint] };
+        }
+        const plan = customQueryPlan(fields, query.customFilters, query.customSortId, query.customSortOrder ?? SortOrder.ASC, filteredWhere);
         const total = await tx.task.count({ where: plan.where });
         const ids = plan.sort ? await customSortedIds(tx, plan.where, plan.sort.id, plan.order, skip, limit) : null;
         const rows = await tx.task.findMany({

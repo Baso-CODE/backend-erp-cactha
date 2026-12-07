@@ -15,6 +15,9 @@ export enum SortOrder {
 }
 
 export class QueryTaskDTO {
+  @IsOptional() @IsString() @MaxLength(7)
+  calendarMonth?: string;
+
   @IsOptional() @IsIn(["true", "false"])
   includeCustomFields?: string;
   @IsOptional() @IsString() @MaxLength(8000)

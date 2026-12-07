@@ -6,7 +6,7 @@ export type ColumnSnapshot = { order:string[]; hidden:string[]; widths:Record<st
 export type SavedViewConfig = { params:Record<string,string>; columns:{builtin:ColumnSnapshot;custom:ColumnSnapshot} };
 const BUILTIN=["title","status","priority","project","assignee","startDate","dueDate","createdAt","updatedAt","subtasks","comments","attachments"];
 const PARAMS=["view","q","status","priority","projectId","clientId","assigneeId","sortBy","sortOrder","customFilters","customSortId","customSortOrder"];
-const ENUMS:Record<string,readonly string[]>={view:["table","board","list"],status:["ALL","TODO","IN_PROGRESS","REVIEW","BLOCKED","COMPLETED"],priority:["ALL","LOW","MEDIUM","HIGH"],sortBy:["createdAt","dueDate","position"],sortOrder:["asc","desc"],customSortOrder:["asc","desc"]};
+const ENUMS:Record<string,readonly string[]>={view:["table","board","list","calendar"],status:["ALL","TODO","IN_PROGRESS","REVIEW","BLOCKED","COMPLETED"],priority:["ALL","LOW","MEDIUM","HIGH"],sortBy:["createdAt","dueDate","position"],sortOrder:["asc","desc"],customSortOrder:["asc","desc"]};
 function requireKeys(value:Record<string,unknown>,allowed:readonly string[]){if(Object.keys(value).some(k=>!allowed.includes(k)))throw Error("Properti konfigurasi tidak dikenal.");}
 function columns(raw:unknown,allowed:string[]):ColumnSnapshot{
  const v=object(raw);requireKeys(v,["order","hidden","widths"]);
@@ -28,7 +28,7 @@ export function normalizeViewConfig(raw:unknown,fields:Field[]):SavedViewConfig{
   else if(key==="customFilters"){const filters=parseCustomFilters(val,fields);if(filters.length)params[key]=JSON.stringify(filters);}
   else params[key]=val;
  }
- if((params.view??"table")!=="table"&&(params.customFilters||params.customSortId||params.customSortOrder))throw Error("Custom filters dan sort hanya berlaku pada Table View.");
+ if(!["table","calendar"].includes(params.view??"table")&&(params.customFilters||params.customSortId||params.customSortOrder))throw Error("Custom filters dan sort hanya berlaku pada Table atau Calendar View.");
  if(params.customSortId){if(!fields.some(f=>f.id===params.customSortId&&!f.archivedAt))throw Error("Custom sort field tidak tersedia.");params.customSortOrder??="asc";}
  else delete params.customSortOrder;
  const c=object(v.columns);requireKeys(c,["builtin","custom"]);
