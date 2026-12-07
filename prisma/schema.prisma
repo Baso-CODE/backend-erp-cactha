@@ -48,6 +48,7 @@ model User {
   auditLogs           AuditLog[]
   uploadedAttachments Attachment[]           @relation("UploadedAttachments")
   assignedTasks       Task[]                 @relation("TaskAssignee")
+  savedTaskViews      TaskSavedView[]
   taskComments        TaskComment[]          @relation("TaskCommentAuthor")
   notifications       Notification[]
   teamMemberships     TeamMember[]
@@ -1573,4 +1574,33 @@ model TaskCustomFieldValue {
   @@index([fieldId, booleanValue])
   @@index([fieldId, personId])
   @@index([optionIds], type: Gin)
+}
+
+
+model TaskSavedView {
+  id         String   @id @default(uuid())
+  ownerId    String
+  owner      User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  namespace  String
+  name       String
+  nameKey    String
+  visibility String
+  config     Json
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  @@unique([namespace, nameKey])
+  @@index([ownerId])
+  @@index([visibility])
+}
+
+
+model TaskTemplate {
+  id         String   @id @default(uuid())
+  name       String
+  nameKey    String   @unique
+  config     Json
+  archivedAt DateTime?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  @@index([archivedAt, name])
 }

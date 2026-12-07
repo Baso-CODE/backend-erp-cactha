@@ -25,6 +25,15 @@ export class TaskRoute {
 
   private initializeRoutes() {
     this.router.use(authenticateToken);
+    this.router.get("/task-templates",requirePermissions("task.read"),this.taskController.getTaskTemplates);
+    this.router.get("/task-templates/:templateId",requirePermissions("task.read"),this.taskController.getTaskTemplate);
+    this.router.post("/task-templates",requirePermissions("task.read","task.manage"),this.taskController.createTaskTemplate);
+    this.router.patch("/task-templates/:templateId",requirePermissions("task.read","task.manage"),this.taskController.updateTaskTemplate);
+
+    this.router.get("/saved-views",requirePermissions("task.read"),this.taskController.getSavedViews);
+    this.router.post("/saved-views",requirePermissions("task.read"),this.taskController.createSavedView);
+    this.router.patch("/saved-views/:viewId",requirePermissions("task.read"),this.taskController.updateSavedView);
+    this.router.delete("/saved-views/:viewId",requirePermissions("task.read"),this.taskController.deleteSavedView);
 
     this.router.get("/custom-fields", requirePermissions("task.read"), this.taskController.getCustomFieldCatalog);
     this.router.post("/custom-fields", requirePermissions("task.read", "task.manage"), this.taskController.createCustomField);
