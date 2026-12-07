@@ -1,6 +1,6 @@
 import { Priority, TaskStatus } from "@prisma/client";
 import { Type } from "class-transformer";
-import { IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, Min } from "class-validator";
+import { IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from "class-validator";
 
 export enum TaskSortBy {
   CREATED_AT = "createdAt",
@@ -15,6 +15,15 @@ export enum SortOrder {
 }
 
 export class QueryTaskDTO {
+  @IsOptional() @IsIn(["true", "false"])
+  includeCustomFields?: string;
+  @IsOptional() @IsString() @MaxLength(8000)
+  customFilters?: string;
+  @IsOptional() @IsUUID()
+  customSortId?: string;
+  @IsOptional() @IsEnum(SortOrder)
+  customSortOrder?: SortOrder;
+
   @IsOptional()
   @IsString()
   search?: string;

@@ -57,6 +57,25 @@ export class TaskController {
     } catch (error) { next(error); }
   };
 
+  getCustomFieldCatalog = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data = await this.taskService.getCustomFieldCatalog((req as any).user.id); res.setHeader("Cache-Control", "private, no-store"); return res.json({success:true,data}); } catch(error) {next(error);}
+  };
+  createCustomField = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data = await this.taskService.saveCustomField((req as any).user.id,req.body); return res.status(201).json({success:true,data}); } catch(error) {next(error);}
+  };
+  updateCustomField = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data = await this.taskService.saveCustomField((req as any).user.id,req.body,getStringParam(req.params.fieldId)); return res.json({success:true,data}); } catch(error) {next(error);}
+  };
+  getTaskCustomFields = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data = await this.taskService.getTaskCustomFields(getStringParam(req.params.id),(req as any).user.id); res.setHeader("Cache-Control", "private, no-store"); return res.json({success:true,data}); } catch(error) {next(error);}
+  };
+  getCustomFieldPeople = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data = await this.taskService.getCustomFieldPeople(getStringParam(req.params.id),(req as any).user.id,req.query.q); res.setHeader("Cache-Control", "private, no-store"); return res.json({success:true,data}); } catch(error) {next(error);}
+  };
+  saveTaskCustomFields = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data = await this.taskService.saveTaskCustomFields(getStringParam(req.params.id),(req as any).user.id,req.body); return res.json({success:true,data}); } catch(error) {next(error);}
+  };
+
   getAll = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const actorId = (req as any).user.id;
