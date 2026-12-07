@@ -57,6 +57,31 @@ export class TaskController {
     } catch (error) { next(error); }
   };
 
+  getTaskTemplates = async (req:Request,res:Response,next:NextFunction)=>{
+    try{const data=await this.taskService.getTaskTemplates((req as any).user.id);res.setHeader("Cache-Control","private, no-store");return res.json({success:true,data});}catch(error){next(error);}
+  };
+  getTaskTemplate = async (req:Request,res:Response,next:NextFunction)=>{
+    try{const data=await this.taskService.getTaskTemplate((req as any).user.id,getStringParam(req.params.templateId));res.setHeader("Cache-Control","private, no-store");return res.json({success:true,data});}catch(error){next(error);}
+  };
+  createTaskTemplate = async (req:Request,res:Response,next:NextFunction)=>{
+    try{const data=await this.taskService.saveTaskTemplate((req as any).user.id,req.body);return res.status(201).json({success:true,data});}catch(error){next(error);}
+  };
+  updateTaskTemplate = async (req:Request,res:Response,next:NextFunction)=>{
+    try{const data=await this.taskService.saveTaskTemplate((req as any).user.id,req.body,getStringParam(req.params.templateId));return res.json({success:true,data});}catch(error){next(error);}
+  };
+  getSavedViews = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data=await this.taskService.getSavedViews((req as any).user.id);res.setHeader("Cache-Control","private, no-store");return res.json({success:true,data}); } catch(error){next(error);}
+  };
+  createSavedView = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data=await this.taskService.saveSavedView((req as any).user.id,req.body);return res.status(201).json({success:true,data}); } catch(error){next(error);}
+  };
+  updateSavedView = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data=await this.taskService.saveSavedView((req as any).user.id,req.body,getStringParam(req.params.viewId));return res.json({success:true,data}); } catch(error){next(error);}
+  };
+  deleteSavedView = async (req: Request, res: Response, next: NextFunction) => {
+    try { const data=await this.taskService.deleteSavedView((req as any).user.id,getStringParam(req.params.viewId),req.body);return res.json({success:true,data}); } catch(error){next(error);}
+  };
+
   getCustomFieldCatalog = async (req: Request, res: Response, next: NextFunction) => {
     try { const data = await this.taskService.getCustomFieldCatalog((req as any).user.id); res.setHeader("Cache-Control", "private, no-store"); return res.json({success:true,data}); } catch(error) {next(error);}
   };

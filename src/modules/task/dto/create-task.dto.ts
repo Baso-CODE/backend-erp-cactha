@@ -11,6 +11,15 @@ import {
 } from "class-validator";
 
 export class CreateTaskDTO {
+  @IsOptional()
+  @IsUUID()
+  templateId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  templateVersion?: string;
+
   @IsString()
   @MinLength(2)
   @MaxLength(200)

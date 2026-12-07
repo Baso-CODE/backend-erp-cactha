@@ -1,4 +1,7 @@
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
+import { listTaskSavedViews, saveTaskSavedView, deleteTaskSavedView } from "./task-saved-views";
+import { listTaskTemplates, getTaskTemplate, saveTaskTemplate, readTemplateForCreate } from "./task-templates";
+import { templateSelection, templateRequirements } from "./task-template-contract";
 import { inject, injectable } from "tsyringe";
 import { AccessScopeService } from "../../../helpers/access-scope.service";
 import { getDashboardDateRange } from "../../../helpers/dashboard-date.helper";
@@ -736,6 +739,23 @@ export class TaskService {
     });
   }
 
+  async getTaskTemplates(actorId:string) {
+    await this.buildAccessWhere(actorId,"task.read");
+    return listTaskTemplates(this.prisma,await this.canManageCustomFields(actorId));
+  }
+  async getTaskTemplate(actorId:string,templateId:string) {
+    await this.buildAccessWhere(actorId,"task.read");
+    return getTaskTemplate(this.prisma,await this.canManageCustomFields(actorId),templateId);
+  }
+  async saveTaskTemplate(actorId:string,body:unknown,templateId?:string) {
+    await this.buildAccessWhere(actorId,"task.read");
+    if(!(await this.canManageCustomFields(actorId)))throw new ApiError("Template membutuhkan task.manage scope ALL.",403);
+    return saveTaskTemplate(this.prisma,actorId,body,templateId);
+  }
+  async getSavedViews(actorId:string) { return listTaskSavedViews(this.prisma,this.accessScopeService,actorId); }
+  async saveSavedView(actorId:string,body:unknown,viewId?:string) { return saveTaskSavedView(this.prisma,this.accessScopeService,actorId,body,viewId); }
+  async deleteSavedView(actorId:string,viewId:string,body:unknown) { return deleteTaskSavedView(this.prisma,this.accessScopeService,actorId,viewId,body); }
+
   async getAll(actorId: string, query: QueryTaskDTO) {
     const {
       search,
@@ -946,6 +966,17 @@ export class TaskService {
 
   async create(actorId: string, dto: CreateTaskDTO) {
     const title = this.normalizeTaskTitle(dto.title);
+    let selectedTemplate: ReturnType<typeof templateSelection>;
+    try { selectedTemplate=templateSelection(dto.templateId,dto.templateVersion); }
+    catch(error) { throw new ApiError(error instanceof Error?error.message:"Template tidak valid.",400); }
+    const optionalScope=async(permission:string):Promise<Prisma.TaskWhereInput|null>=>{
+      try{return await this.buildAccessWhere(actorId,permission);}catch(error){if(error instanceof ApiError&&error.status===403)return null;throw error;}
+    };
+    const templateScopes=selectedTemplate?{
+      read:await this.buildAccessWhere(actorId,"task.read"),
+      update:await optionalScope("task.update"),
+      checklist:await optionalScope("task.checklist.create"),
+    }:null;
 
     const project = await this.validateProject(dto.projectId);
 
@@ -981,6 +1012,9 @@ export class TaskService {
     this.validateDates(dto.startDate, dto.dueDate);
 
     return this.prisma.$transaction(async (tx) => {
+      // Match existing custom-field write lock order: catalog, then project.
+      if(selectedTemplate)await lockCustomFields(tx);
+      const template=selectedTemplate?await readTemplateForCreate(tx,selectedTemplate):null;
       const lockedProject = await this.lockTaskProject(tx, dto.projectId);
 
       if (lockedProject.projectManagerId !== project.projectManagerId) {
@@ -1015,6 +1049,7 @@ export class TaskService {
           taskCode,
           title,
           description: dto.description?.trim() || null,
+          ...(template?{brief:normalizeBriefDocument(template.config.briefDocument).plain,referenceUrls:template.config.referenceUrls,...(template.config.briefDocument?{briefDocument:template.config.briefDocument as unknown as Prisma.InputJsonValue}:{})}:{}),
           projectId: dto.projectId,
           workflowInstanceId: dto.workflowInstanceId ?? null,
           assigneeId: dto.assigneeId ?? null,
@@ -1028,6 +1063,20 @@ export class TaskService {
         include: taskInclude,
       });
 
+      if(template&&templateScopes){
+        const requirements=templateRequirements(template.config);
+        const checks=[templateScopes.read,...(requirements.update?[templateScopes.update]:[]),...(requirements.checklist?[templateScopes.checklist]:[])];
+        for(const scope of checks){
+          if(scope===null||!(await tx.task.findFirst({where:{AND:[{id:task.id},scope]},select:{id:true}})))throw new ApiError("Akses task, update atau checklist tidak mencukupi untuk template ini.",403);
+        }
+        if(template.config.checklist.length){
+          await tx.taskChecklist.createMany({data:template.config.checklist.map((description,index)=>({taskId:task.id,description,position:index+1,isCompleted:false}))});
+        }
+        if(template.config.customValues.length){
+          await writeCustomValues(tx,actorId,task,{expectedUpdatedAt:task.updatedAt.toISOString(),values:template.config.customValues});
+        }
+        await tx.auditLog.create({data:{userId:actorId,action:"CREATE",entity:"Task",entityId:task.id,details:{type:"TASK_TEMPLATE_APPLIED",templateId:template.id,checklistCount:template.config.checklist.length,customFieldIds:template.config.customValues.map(v=>v.fieldId)}}});
+      }
       if (task.assigneeId && task.assigneeId !== actorId) {
         await this.notificationService.create(
           {
@@ -1062,8 +1111,8 @@ export class TaskService {
         },
       });
 
-      return task;
-    });
+      return template?await tx.task.findUniqueOrThrow({where:{id:task.id},include:taskInclude}):task;
+    },selectedTemplate?{timeout:20000}:undefined);
   }
 
   async bulk(actorId: string, request: BulkTaskRequest) {
