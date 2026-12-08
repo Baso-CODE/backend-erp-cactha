@@ -7,12 +7,15 @@ import { injectable } from "tsyringe";
 import { PrismaService } from "../prisma/prisma.service";
 import { ChangePasswordDTO } from "./dto/change-password.dto";
 import { LoginDTO } from "./dto/login.dto";
+import { deviceLabel } from "./auth-session-device";
+import { AuthSessionService, type IssuedSession } from "./auth-session.service";
+import { refreshEnabled, requireJwtSecret, signAccess } from "./auth-session-http";
 
 @injectable()
 export class AuthService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async login(data: LoginDTO) {
+  async login(data: LoginDTO, userAgent?: string) {
     const user = await this.prisma.user.findUnique({
       where: {
         email: data.email,
@@ -78,15 +81,14 @@ export class AuthService {
       throw new Error("JWT_SECRET belum dikonfigurasi di server.");
     }
 
-    const token = jwt.sign(
-      {
-        userId: user.id,
-      },
-      secret,
-      {
-        expiresIn: "1d",
-      },
-    );
+    const session: IssuedSession | null = refreshEnabled()
+      ? (userAgent
+          ? await new AuthSessionService(this.prisma).issue(user.id, user.password, deviceLabel(userAgent))
+          : await new AuthSessionService(this.prisma).issue(user.id, user.password))
+      : null;
+    const token = session
+      ? signAccess(user.id, session, secret)
+      : jwt.sign({ userId: user.id }, secret, { algorithm: "HS256", expiresIn: "1d" });
 
     return {
       user: {
@@ -98,7 +100,32 @@ export class AuthService {
         permissions,
       },
       token,
+      session,
     };
+  }
+
+  async refreshSession(raw: unknown) {
+    if (!refreshEnabled()) return null;
+    const secret = requireJwtSecret();
+    const result = await new AuthSessionService(this.prisma).rotate(raw);
+    if (!result.ok) return null;
+    return { token: signAccess(result.userId, result.session, secret), session: result.session };
+  }
+
+  async revokeSession(raw: unknown, access: unknown): Promise<void> {
+    const sessions = new AuthSessionService(this.prisma);
+    await sessions.revokeByRefresh(raw);
+    if (typeof access !== "string" || !access) return;
+    const secret = requireJwtSecret();
+    let decoded;
+    try { decoded = jwt.verify(access, secret, { algorithms: ["HS256"] }); }
+    catch (error) {
+      if (error instanceof jwt.JsonWebTokenError) return;
+      throw error;
+    }
+    if (typeof decoded !== "string" && typeof decoded.userId === "string" && typeof decoded.sid === "string") {
+      await sessions.revoke(decoded.userId, decoded.sid);
+    }
   }
 
   async getCurrentUser(userId: string) {
@@ -191,6 +218,9 @@ export class AuthService {
     const hashedPassword = await argon2.hash(data.newPassword);
 
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+      const latest = await tx.user.findUnique({ where: { id: userId }, select: { password: true, isActive: true } });
+      if (!latest?.isActive || latest.password !== user.password) throw new Error("Account credentials changed. Sign in again.");
       await tx.user.update({
         where: {
           id: userId,
@@ -200,6 +230,8 @@ export class AuthService {
         },
       });
 
+      // AS3 tables must be present before deploying this phase, even with refresh disabled.
+      await tx.authSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date(), revokeReason: "PASSWORD_CHANGED" } });
       await tx.auditLog.create({
         data: {
           userId,

@@ -95,6 +95,17 @@ export class EmailManagementService {
       ...base,
       ...(status ? { status: status as (typeof STATUSES)[number] } : {}),
     };
+    const groupQuery = this.prisma.emailDelivery.groupBy({
+      by: ["status"],
+      where: base,
+      orderBy: {
+        status: "asc",
+      },
+      _count: {
+        _all: true,
+      },
+    });
+
     const [rows, total, groups] = await this.prisma.$transaction([
       this.prisma.emailDelivery.findMany({
         where,
@@ -104,16 +115,13 @@ export class EmailManagementService {
         take: 20,
       }),
       this.prisma.emailDelivery.count({ where }),
-      this.prisma.emailDelivery.groupBy({
-        by: ["status"],
-        where: base,
-        _count: { _all: true },
-      }),
+      groupQuery,
     ]);
+
     const stats = Object.fromEntries(
       STATUSES.map((s) => [
         s,
-        groups.find((g) => g.status === s)?._count._all ?? 0,
+        groups.find((g) => g.status === s)?._count?._all ?? 0,
       ]),
     );
     return {
