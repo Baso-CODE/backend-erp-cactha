@@ -49,6 +49,7 @@ model User {
   uploadedAttachments Attachment[]           @relation("UploadedAttachments")
   assignedTasks       Task[]                 @relation("TaskAssignee")
   savedTaskViews      TaskSavedView[]
+  authSessions        AuthSession[]
   taskComments        TaskComment[]          @relation("TaskCommentAuthor")
   notifications       Notification[]
   teamMemberships     TeamMember[]
@@ -1603,4 +1604,32 @@ model TaskTemplate {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   @@index([archivedAt, name])
+}
+
+// Authentication session foundation (AS3).
+model AuthSession {
+  id           String             @id @default(uuid())
+  userId       String
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt    DateTime           @default(now())
+  lastUsedAt   DateTime           @default(now())
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  revokeReason String?
+  deviceLabel  String?
+  tokens       AuthRefreshToken[]
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model AuthRefreshToken {
+  id        String      @id @default(uuid())
+  sessionId String
+  session   AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  tokenHash String      @unique
+  createdAt DateTime    @default(now())
+  usedAt    DateTime?
+
+  @@index([sessionId, usedAt])
 }
