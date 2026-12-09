@@ -793,6 +793,8 @@ enum Priority {
 }
 
 model Task {
+  dependencySources TaskDependency[] @relation("DependencySource")
+  dependencyTargets TaskDependency[] @relation("DependencyTarget")
   recurringOccurrence TaskRecurringOccurrence?
   customFieldValues TaskCustomFieldValue[]
   brief         String?  @db.Text
@@ -1670,6 +1672,21 @@ model TaskRecurringSchedule {
   @@index([projectId])
   @@index([templateId])
   @@index([assigneeId])
+}
+
+
+// TD1–TD2: directed blocking and canonical undirected related edges.
+model TaskDependency {
+  id           String   @id @default(uuid())
+  kind         String
+  sourceTaskId String
+  sourceTask   Task @relation("DependencySource", fields: [sourceTaskId], references: [id], onDelete: Cascade)
+  targetTaskId String
+  targetTask   Task @relation("DependencyTarget", fields: [targetTaskId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+  @@unique([kind, sourceTaskId, targetTaskId])
+  @@index([sourceTaskId, createdAt])
+  @@index([targetTaskId, createdAt])
 }
 
 model TaskRecurringOccurrence {

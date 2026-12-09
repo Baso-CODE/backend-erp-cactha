@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { registerRecurringScheduleRoutes } from "./recurring-schedule-routes";
+import { registerTaskDependencyRoutes } from "./task-dependency-routes";
 import { inject, injectable } from "tsyringe";
 
 import { authenticateToken } from "../../../middleware/auth.middleware";
@@ -27,6 +28,7 @@ export class TaskRoute {
   private initializeRoutes() {
     this.router.use(authenticateToken);
     registerRecurringScheduleRoutes(this.router);
+    registerTaskDependencyRoutes(this.router);
     this.router.get("/task-templates",requirePermissions("task.read"),this.taskController.getTaskTemplates);
     this.router.get("/task-templates/:templateId",requirePermissions("task.read"),this.taskController.getTaskTemplate);
     this.router.post("/task-templates",requirePermissions("task.read","task.manage"),this.taskController.createTaskTemplate);
