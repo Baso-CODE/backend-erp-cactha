@@ -9,6 +9,7 @@ import { env } from "./config";
 
 import { initializeNotificationCron } from "./cron/notification.cron";
 import { initializeRecurringBillingCron } from "./cron/recurring-billing.cron";
+import { initializeRecurringTasksCron } from "./cron/recurring-tasks.cron";
 import { errorMiddleware } from "./middleware/error.middleware";
 import { globalLimiter } from "./middleware/rateLimiter.middleware";
 import { ActivityRouter } from "./modules/activity/activity.router";
@@ -229,6 +230,7 @@ export default class App {
       try {
         initializeNotificationCron();
         initializeRecurringBillingCron();
+        initializeRecurringTasksCron();
         console.log("✅ Notification cron berhasil diinisialisasi");
       } catch (error) {
         console.error("❌ Gagal menginisialisasi Cron Jobs:", error);
