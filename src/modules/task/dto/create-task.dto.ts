@@ -12,6 +12,10 @@ import {
 
 export class CreateTaskDTO {
   @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  publicationDate?: string;
+  @IsOptional()
   @IsUUID()
   templateId?: string;
 

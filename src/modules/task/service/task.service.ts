@@ -28,6 +28,8 @@ import { withCommentCapabilities } from "./task-comment-thread";
 import { readCustomFields, readCustomValues, writeCustomField, customFieldPeople, writeCustomValues, lockCustomFields } from "./task-custom-fields";
 import { customQueryPlan, customSortedIds, customListInclude } from "./custom-field-query";
 import { calendarRangeConstraint } from "./calendar-contract";
+import { calendarUnscheduledConstraint, validateCalendarQueueQuery } from "./calendar-queue-contract";
+import { activePublicationField, calendarStatusSummary, normalizePublicationOnCreate, validateCalendarSummaryQuery } from "./calendar-planning-contract";
 
 const taskInclude = {
   recurringOccurrence: { select: { scheduledFor: true } },
@@ -847,7 +849,11 @@ export class TaskService {
 
     const orderBy = this.buildTaskOrderBy(sortBy, sortOrder);
 
-    if (query.includeCustomFields === "true" || query.customFilters || query.customSortId || query.calendarMonth !== undefined) {
+    let calendarUnscheduled: boolean;
+    let calendarSummary: boolean;
+    try { calendarUnscheduled = validateCalendarQueueQuery(query.calendarMonth, query.calendarUnscheduled); calendarSummary = validateCalendarSummaryQuery(query.calendarMonth, query.calendarUnscheduled, query.calendarSummary); }
+    catch (error) { throw new ApiError(error instanceof Error ? error.message : "Filter kalender tidak valid.", 400); }
+    if (query.includeCustomFields === "true" || query.customFilters || query.customSortId || query.calendarMonth !== undefined || calendarUnscheduled) {
       return this.prisma.$transaction(async tx => {
         const fields = await tx.taskCustomField.findMany({ where: { archivedAt: null } });
         let filteredWhere = where;
@@ -857,6 +863,11 @@ export class TaskService {
           catch (error) { throw new ApiError(error instanceof Error ? error.message : "Bulan kalender tidak valid.", 400); }
           if (!constraint) throw new ApiError("Publication Date belum tersedia. Hubungi administrator.", 409);
           filteredWhere = { AND: [where, constraint] };
+        }
+        if (calendarUnscheduled) {
+          const constraint = calendarUnscheduledConstraint(fields);
+          if (!constraint) throw new ApiError("Publication Date belum tersedia. Hubungi administrator.", 409);
+          filteredWhere = { AND: [filteredWhere, constraint] };
         }
         const plan = customQueryPlan(fields, query.customFilters, query.customSortId, query.customSortOrder ?? SortOrder.ASC, filteredWhere);
         const total = await tx.task.count({ where: plan.where });
@@ -869,7 +880,16 @@ export class TaskService {
         });
         const byId = new Map(rows.map(row => [row.id, row]));
         const data = ids ? ids.flatMap(id => { const row = byId.get(id); return row ? [row] : []; }) : rows;
-        return { data: await attachDependencySummaries(tx, actorId, data), meta: { total, page, limit, totalPages: total === 0 ? 0 : Math.ceil(total / limit) } };
+        let summary: ReturnType<typeof calendarStatusSummary> | undefined;
+        if(calendarSummary){
+          const queueConstraint=calendarUnscheduledConstraint(fields);
+          if(!queueConstraint)throw new ApiError("Publication Date belum tersedia. Hubungi administrator.",409);
+          const queuePlan=customQueryPlan(fields,query.customFilters,undefined,SortOrder.ASC,{AND:[where,queueConstraint]});
+          const statusRows=await tx.task.groupBy({by:["status"],where:plan.where,_count:{_all:true}});
+          const unscheduled=await tx.task.count({where:queuePlan.where});
+          summary=calendarStatusSummary(statusRows,total,unscheduled);
+        }
+        return { data: await attachDependencySummaries(tx, actorId, data), meta: { total, page, limit, totalPages: total === 0 ? 0 : Math.ceil(total / limit), ...(summary?{calendarSummary:summary}:{}) } };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     }
 
@@ -988,6 +1008,13 @@ export class TaskService {
     const optionalScope=async(permission:string):Promise<Prisma.TaskWhereInput|null>=>{
       try{return await this.buildAccessWhere(actorId,permission);}catch(error){if(error instanceof ApiError&&error.status===403)return null;throw error;}
     };
+    let publicationDate: string|undefined;
+    try { publicationDate=normalizePublicationOnCreate(dto.publicationDate,selectedTemplate); }
+    catch(error){throw new ApiError(error instanceof Error?error.message:"Publication Date tidak valid.",400);}
+    const publicationScopes=publicationDate!==undefined?[
+      await this.buildAccessWhere(actorId,"task.read"),
+      await this.buildAccessWhere(actorId,"task.update"),
+    ]:null;
     const templateScopes=selectedTemplate?{
       read:await this.buildAccessWhere(actorId,"task.read"),
       update:await optionalScope("task.update"),
@@ -1029,7 +1056,7 @@ export class TaskService {
 
     return this.prisma.$transaction(async (tx) => {
       // Match existing custom-field write lock order: catalog, then project.
-      if(selectedTemplate)await lockCustomFields(tx);
+      if(selectedTemplate||publicationDate!==undefined)await lockCustomFields(tx);
       const template=selectedTemplate?await readTemplateForCreate(tx,selectedTemplate):null;
       const lockedProject = await this.lockTaskProject(tx, dto.projectId);
 
@@ -1079,6 +1106,14 @@ export class TaskService {
         include: taskInclude,
       });
 
+      if(publicationDate!==undefined&&publicationScopes){
+        for(const scope of publicationScopes){
+          if(!(await tx.task.findFirst({where:{AND:[{id:task.id},scope]},select:{id:true}})))throw new ApiError("Akses task atau update tidak mencukupi untuk menjadwalkan publikasi.",403);
+        }
+        const field=activePublicationField(await tx.taskCustomField.findMany({where:{systemKey:"PUBLICATION_DATE",archivedAt:null}}));
+        if(!field)throw new ApiError("Publication Date belum tersedia. Hubungi administrator.",409);
+        await writeCustomValues(tx,actorId,task,{expectedUpdatedAt:task.updatedAt.toISOString(),values:[{fieldId:field.id,value:publicationDate}]});
+      }
       if(template&&templateScopes){
         const requirements=templateRequirements(template.config);
         const checks=[templateScopes.read,...(requirements.update?[templateScopes.update]:[]),...(requirements.checklist?[templateScopes.checklist]:[])];
@@ -1127,8 +1162,8 @@ export class TaskService {
         },
       });
 
-      return template?await tx.task.findUniqueOrThrow({where:{id:task.id},include:taskInclude}):task;
-    },selectedTemplate?{timeout:20000}:undefined);
+      return template||publicationDate!==undefined?await tx.task.findUniqueOrThrow({where:{id:task.id},include:taskInclude}):task;
+    },selectedTemplate||publicationDate!==undefined?{timeout:20000}:undefined);
   }
 
   async bulk(actorId: string, request: BulkTaskRequest) {
