@@ -1,6 +1,8 @@
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
+import { assertDependencyTransition } from "./dependency-status-guard";
 import { recurringProvenance } from "./recurring-schedules";
 import { publicTaskAuditDetails } from "./recurring-execution-contract";
+import { attachDependencySummaries } from "./task-dependencies";
 import { listTaskSavedViews, saveTaskSavedView, deleteTaskSavedView } from "./task-saved-views";
 import { listTaskTemplates, getTaskTemplate, saveTaskTemplate, readTemplateForCreate } from "./task-templates";
 import { templateSelection, templateRequirements } from "./task-template-contract";
@@ -867,7 +869,7 @@ export class TaskService {
         });
         const byId = new Map(rows.map(row => [row.id, row]));
         const data = ids ? ids.flatMap(id => { const row = byId.get(id); return row ? [row] : []; }) : rows;
-        return { data, meta: { total, page, limit, totalPages: total === 0 ? 0 : Math.ceil(total / limit) } };
+        return { data: await attachDependencySummaries(tx, actorId, data), meta: { total, page, limit, totalPages: total === 0 ? 0 : Math.ceil(total / limit) } };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     }
 
@@ -887,7 +889,7 @@ export class TaskService {
     ]);
 
     return {
-      data,
+      data: await attachDependencySummaries(this.prisma, actorId, data),
       meta: {
         total,
         page,
@@ -1230,6 +1232,7 @@ export class TaskService {
 
       const statusChanged =
         dto.status !== undefined && dto.status !== task.status;
+      if (statusChanged) await assertDependencyTransition(tx, id, task.status, dto.status!);
 
       const nextPosition = statusChanged
         ? await this.getNextTaskPosition(
@@ -1375,7 +1378,7 @@ export class TaskService {
       }
 
       return updated;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   private async calculateMovePosition(
@@ -1524,6 +1527,8 @@ export class TaskService {
         }
       }
 
+      await assertDependencyTransition(tx, id, source.status, dto.status);
+
       // Ambil seluruh posisi aktual di database.
       // Bukan hanya task pada halaman frontend.
       const targetTasks = await tx.task.findMany({
@@ -1640,7 +1645,7 @@ export class TaskService {
       }
 
       return task;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async getActivity(id: string, actorId: string, page = 1, limit = 20) {
