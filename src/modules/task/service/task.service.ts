@@ -1,4 +1,6 @@
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
+import { recurringProvenance } from "./recurring-schedules";
+import { publicTaskAuditDetails } from "./recurring-execution-contract";
 import { listTaskSavedViews, saveTaskSavedView, deleteTaskSavedView } from "./task-saved-views";
 import { listTaskTemplates, getTaskTemplate, saveTaskTemplate, readTemplateForCreate } from "./task-templates";
 import { templateSelection, templateRequirements } from "./task-template-contract";
@@ -26,6 +28,7 @@ import { customQueryPlan, customSortedIds, customListInclude } from "./custom-fi
 import { calendarRangeConstraint } from "./calendar-contract";
 
 const taskInclude = {
+  recurringOccurrence: { select: { scheduledFor: true } },
   project: {
     select: {
       id: true,
@@ -66,6 +69,7 @@ const taskInclude = {
 } satisfies Prisma.TaskInclude;
 
 const taskDetailInclude = {
+  recurringOccurrence: { select: { scheduledFor: true } },
   project: {
     select: {
       id: true,
@@ -970,7 +974,8 @@ export class TaskService {
       if (!(error instanceof ApiError) || error.status !== 403) throw error;
     }
     const comments = await withCommentCapabilities(task.comments, actorId, this.accessScopeService);
-    return { ...task, comments, canEditBrief, canCreateComments, supportsCommentMentions: true };
+    const recurringSchedule = task.recurringOccurrence ? await recurringProvenance(this.prisma, actorId, task.id) : null;
+    return { ...task, comments, canEditBrief, canCreateComments, supportsCommentMentions: true, recurringSchedule };
   }
 
   async create(actorId: string, dto: CreateTaskDTO) {
@@ -1679,7 +1684,7 @@ export class TaskService {
     ]);
 
     return {
-      data,
+      data: data.map(entry => ({ ...entry, details: publicTaskAuditDetails(entry.details) })),
       meta: {
         total,
         page,
