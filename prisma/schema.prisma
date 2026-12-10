@@ -684,6 +684,7 @@ model ProjectBudget {
 }
 
 model Project {
+  automationSetting ProjectAutomationSetting?
   automationRules TaskAutomationRule[]
   automationEvents TaskAutomationEvent[]
   recurringSchedules TaskRecurringSchedule[]
@@ -1791,4 +1792,15 @@ model TaskAutomationExecution {
   @@unique([eventId, ruleId])
   @@index([ruleId, ruleProjectId])
   @@index([eventId, eventProjectId])
+}
+
+// TA9-TA12: absent row = disabled; project settings are independent of task existence.
+model ProjectAutomationSetting {
+  projectId String @id
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  enabled Boolean @default(false)
+  revision Int @default(1)
+  updatedAt DateTime @updatedAt
+
+  @@index([enabled, projectId])
 }

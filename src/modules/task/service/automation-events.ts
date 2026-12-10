@@ -7,7 +7,7 @@ export type Lineage={rootEventId:string;chain:string[]};
 const selectTask={id:true,projectId:true,status:true,priority:true,assigneeId:true,updatedAt:true,dueDate:true} as const;
 export async function currentAutomationTask(tx:Prisma.TransactionClient,id:string){return tx.task.findUniqueOrThrow({where:{id},select:selectTask});}
 export async function activeRules(tx:Prisma.TransactionClient,projectId:string):Promise<Rule[]>{
- if(!automationProjectAllowed(projectId))return [];
+ if(!await automationProjectAllowed(tx,projectId))return [];
  const rows=await tx.taskAutomationRule.findMany({where:{projectId,status:'ACTIVE',...(process.env.NODE_ENV==='development'?{project:{name:{startsWith:'TA QA '}}}:{})},select:{id:true,projectId:true,ownerId:true,revision:true,status:true,trigger:true,conditions:true,actions:true},orderBy:{id:'asc'},take:MAX_RULES+1});
  if(rows.length>MAX_RULES)throw Error('Automation rule budget exceeded');return rows.map(normalizeRule);
 }
@@ -22,11 +22,11 @@ export async function automationSnapshot(tx:Prisma.TransactionClient,task:TaskSh
 }
 export type Capture={rules:Rule[];fields:string[];before:Snapshot};
 export async function beginAutomationCapture(tx:Prisma.TransactionClient,task:TaskShape):Promise<Capture|null>{
- if(!automationProjectAllowed(task.projectId))return null;if(process.env.NODE_ENV==='development'&&!await tx.task.findFirst({where:{id:task.id,projectId:task.projectId,...automationTaskWhere()},select:{id:true}}))return null;await requireAutomationDatabase(tx);const rules=await activeRules(tx,task.projectId);if(!rules.length)return null;const fields=projectedFields(rules);return {rules,fields,before:await automationSnapshot(tx,task,fields)};
+ if(!automationEnabled())return null;await requireAutomationDatabase(tx);if(!await automationProjectAllowed(tx,task.projectId))return null;if(process.env.NODE_ENV==='development'&&!await tx.task.findFirst({where:{id:task.id,projectId:task.projectId,...automationTaskWhere()},select:{id:true}}))return null;const rules=await activeRules(tx,task.projectId);if(!rules.length)return null;const fields=projectedFields(rules);return {rules,fields,before:await automationSnapshot(tx,task,fields)};
 }
 // Caller holds the existing project row lock; every event write shares the task transaction.
 async function emit(tx:Prisma.TransactionClient,task:TaskShape,rules:Rule[],kind:Kind,before:Snapshot|null,after:Snapshot,actorId:string|null,lineage?:Lineage,fieldId?:string,key?:string){
- if(!automationProjectAllowed(task.projectId))return false;if(process.env.NODE_ENV==='development'&&!await tx.task.findFirst({where:{id:task.id,projectId:task.projectId,...automationTaskWhere()},select:{id:true}}))return false;
+ if(!await automationProjectAllowed(tx,task.projectId))return false;if(process.env.NODE_ENV==='development'&&!await tx.task.findFirst({where:{id:task.id,projectId:task.projectId,...automationTaskWhere()},select:{id:true}}))return false;
  const pins=rules.filter(r=>r.trigger.kind===kind&&(kind!=='CUSTOM_FIELD_CHANGED'||r.trigger.fieldId===fieldId)).map(r=>({id:r.id,revision:r.revision}));if(!pins.length)return false;
  if(lineage){if(lineage.chain.length>MAX_DEPTH)return false;const count=await tx.taskAutomationEvent.count({where:{projectId:task.projectId,payload:{path:['event','rootEventId'],equals:lineage.rootEventId}}});if(count>=MAX_ROOT_EVENTS)return false;}
  const id=randomUUID();const event=normalizeEvent({id,projectId:task.projectId,taskId:task.id,kind,rootEventId:lineage?.rootEventId??id,chain:lineage?.chain??[],before,after,...(fieldId?{fieldId}:{})});
@@ -34,7 +34,7 @@ async function emit(tx:Prisma.TransactionClient,task:TaskShape,rules:Rule[],kind
  const result=await tx.taskAutomationEvent.createMany({data:[{id,projectId:task.projectId,taskId:task.id,actorId,kind,dedupeKey:key??id,payload:payload as unknown as Prisma.InputJsonValue}],skipDuplicates:true});return result.count===1;
 }
 export async function captureAutomationCreated(tx:Prisma.TransactionClient,taskId:string,actorId:string,lineage?:Lineage){
- if(!automationEnabled())return;const task=await currentAutomationTask(tx,taskId);if(!automationProjectAllowed(task.projectId))return;await requireAutomationDatabase(tx);const rules=await activeRules(tx,task.projectId);if(!rules.some(r=>r.trigger.kind==='TASK_CREATED'))return;const after=await automationSnapshot(tx,task,projectedFields(rules));await emit(tx,task,rules,'TASK_CREATED',null,after,actorId,lineage);
+ if(!automationEnabled())return;const task=await currentAutomationTask(tx,taskId);await requireAutomationDatabase(tx);if(!await automationProjectAllowed(tx,task.projectId))return;const rules=await activeRules(tx,task.projectId);if(!rules.some(r=>r.trigger.kind==='TASK_CREATED'))return;const after=await automationSnapshot(tx,task,projectedFields(rules));await emit(tx,task,rules,'TASK_CREATED',null,after,actorId,lineage);
 }
 export async function finishAutomationCapture(tx:Prisma.TransactionClient,taskId:string,actorId:string,capture:Capture|null,lineage?:Lineage){
  if(!capture)return;const task=await currentAutomationTask(tx,taskId);if(capture.rules.some(r=>r.projectId!==task.projectId))throw Error('Cross-project capture');const after=await automationSnapshot(tx,task,capture.fields),before=capture.before;
