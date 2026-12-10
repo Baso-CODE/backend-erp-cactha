@@ -25,6 +25,7 @@ import { assertTaskBriefVersion, normalizeTaskBrief, normalizeTaskReferences } f
 import { normalizeBriefDocument, briefImageIds, assertBriefImageAttachments } from "./brief-document";
 
 import { clientReadWhere, taskClientFilter } from "./task-client-filter";
+import { timelineReadScope } from "./task-timeline";
 
 import { withCommentCapabilities } from "./task-comment-thread";
 import { readCustomFields, readCustomValues, writeCustomField, customFieldPeople, writeCustomValues, lockCustomFields } from "./task-custom-fields";
@@ -1195,7 +1196,7 @@ export class TaskService {
     });
   }
 
-  async update(id: string, actorId: string, dto: UpdateTaskDTO, expectedUpdatedAt?: Date) {
+  async update(id: string, actorId: string, dto: UpdateTaskDTO, expectedUpdatedAt?: Date, timelineOnly = false) {
     const task = await this.getAccessibleTask(id, actorId, "task.update");
     if (expectedUpdatedAt && task.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
       throw new ApiError("Task telah berubah. Muat ulang dan pilih kembali.", 409);
@@ -1262,6 +1263,13 @@ export class TaskService {
       await this.lockTaskProject(tx, task.projectId);
 
       await this.assertTaskUnchanged(tx, task);
+      if (timelineOnly) {
+        const read = await timelineReadScope(tx, actorId, "task.read");
+        const write = await timelineReadScope(tx, actorId, "task.update");
+        const allowed = await tx.task.findFirst({where:{AND:[read,write,{id,status:{not:"COMPLETED"}}]},select:{id:true}});
+        if (!allowed) throw new ApiError("Task tidak ditemukan, selesai, atau tidak dapat dijadwalkan.", 403);
+        if (task.startDate?.getTime() === dto.startDate?.getTime() && task.dueDate?.getTime() === dto.dueDate?.getTime()) return task;
+      }
       const automationCapture = await beginAutomationCapture(tx, task);
 
       if (imageAttachmentIds.length) {
@@ -1291,6 +1299,7 @@ export class TaskService {
           id,
         },
         data: {
+          ...(timelineOnly && { updatedAt: new Date(Math.max(Date.now(), task.updatedAt.getTime() + 1)) }),
           ...(normalizedTitle !== undefined && {
             title: normalizedTitle,
           }),
