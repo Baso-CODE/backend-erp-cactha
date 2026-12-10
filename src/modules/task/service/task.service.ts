@@ -1,5 +1,6 @@
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
 import { assertDependencyTransition } from "./dependency-status-guard";
+import { captureInitialBrief, captureBriefEdit } from "./brief-history";
 import { recurringProvenance } from "./recurring-schedules";
 import { publicTaskAuditDetails } from "./recurring-execution-contract";
 import { attachDependencySummaries } from "./task-dependencies";
@@ -1128,6 +1129,7 @@ export class TaskService {
         }
         await tx.auditLog.create({data:{userId:actorId,action:"CREATE",entity:"Task",entityId:task.id,details:{type:"TASK_TEMPLATE_APPLIED",templateId:template.id,checklistCount:template.config.checklist.length,customFieldIds:template.config.customValues.map(v=>v.fieldId)}}});
       }
+      if (template) await captureInitialBrief(tx, task, actorId, "TEMPLATE");
       if (task.assigneeId && task.assigneeId !== actorId) {
         await this.notificationService.create(
           {
@@ -1319,6 +1321,8 @@ export class TaskService {
         },
         include: taskInclude,
       });
+
+      if (changesBrief) await captureBriefEdit(tx, task, updated, actorId);
 
       await tx.auditLog.create({
         data: {
