@@ -29,6 +29,7 @@ enum AccessScope {
 // ==========================================
 
 model User {
+  briefVersionsAuthored TaskBriefVersion[] @relation("TaskBriefVersionActor")
   recurringSchedulesOwned TaskRecurringSchedule[] @relation("RecurringScheduleOwner")
   recurringSchedulesAssigned TaskRecurringSchedule[] @relation("RecurringScheduleAssignee")
   id        String   @id @default(uuid())
@@ -793,6 +794,7 @@ enum Priority {
 }
 
 model Task {
+  briefVersions TaskBriefVersion[]
   dependencySources TaskDependency[] @relation("DependencySource")
   dependencyTargets TaskDependency[] @relation("DependencyTarget")
   recurringOccurrence TaskRecurringOccurrence?
@@ -1676,6 +1678,22 @@ model TaskRecurringSchedule {
 
 
 // TD1–TD2: directed blocking and canonical undirected related edges.
+model TaskBriefVersion {
+  id            String   @id @default(uuid())
+  taskId        String
+  task          Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  version       Int
+  brief         String?  @db.Text
+  briefDocument Json?
+  source        String
+  actorId       String?
+  actor         User?    @relation("TaskBriefVersionActor", fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+
+  @@unique([taskId, version])
+  @@index([actorId])
+}
+
 model TaskDependency {
   id           String   @id @default(uuid())
   kind         String
