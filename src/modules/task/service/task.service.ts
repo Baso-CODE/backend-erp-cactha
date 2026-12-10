@@ -1,6 +1,7 @@
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
 import { assertDependencyTransition } from "./dependency-status-guard";
 import { captureInitialBrief, captureBriefEdit } from "./brief-history";
+import { beginAutomationCapture, finishAutomationCapture, captureAutomationCreated } from "./automation-events";
 import { recurringProvenance } from "./recurring-schedules";
 import { publicTaskAuditDetails } from "./recurring-execution-contract";
 import { attachDependencySummaries } from "./task-dependencies";
@@ -959,7 +960,10 @@ export class TaskService {
       await lockCustomFields(tx);
       await this.lockTaskProject(tx, task.projectId);
       await this.assertTaskUnchanged(tx, task);
-      return writeCustomValues(tx, actorId, task, body);
+      const automationCapture = await beginAutomationCapture(tx, task);
+      const result = await writeCustomValues(tx, actorId, task, body);
+      await finishAutomationCapture(tx, task.id, actorId, automationCapture);
+      return result;
     });
   }
 
@@ -1164,6 +1168,7 @@ export class TaskService {
         },
       });
 
+      await captureAutomationCreated(tx, task.id, actorId);
       return template||publicationDate!==undefined?await tx.task.findUniqueOrThrow({where:{id:task.id},include:taskInclude}):task;
     },selectedTemplate||publicationDate!==undefined?{timeout:20000}:undefined);
   }
@@ -1257,6 +1262,7 @@ export class TaskService {
       await this.lockTaskProject(tx, task.projectId);
 
       await this.assertTaskUnchanged(tx, task);
+      const automationCapture = await beginAutomationCapture(tx, task);
 
       if (imageAttachmentIds.length) {
         const images = await tx.attachment.findMany({
@@ -1416,6 +1422,7 @@ export class TaskService {
         );
       }
 
+      await finishAutomationCapture(tx, id, actorId, automationCapture);
       return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
@@ -1622,6 +1629,7 @@ export class TaskService {
         insertIndex = afterIndex;
       }
 
+      const automationCapture = await beginAutomationCapture(tx, source);
       const position = await this.calculateMovePosition(
         tx,
         targetTasks,
@@ -1683,6 +1691,7 @@ export class TaskService {
         );
       }
 
+      await finishAutomationCapture(tx, task.id, actorId, automationCapture);
       return task;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
