@@ -1,0 +1,2 @@
+export const MAX_ATTEMPTS=3;
+export function failurePlan(attempts:number,now:Date,code:string){if(!Number.isInteger(attempts)||attempts<0||attempts>=MAX_ATTEMPTS)throw Error('Invalid attempts');const next=attempts+1;return {attempts:next,status:next>=MAX_ATTEMPTS?'FAILED':'PENDING',nextAttemptAt:new Date(now.getTime()+Math.min(15,2**next)*60000),processedAt:next>=MAX_ATTEMPTS?now:null,lastFailure:code==='P2034'?'CONCURRENT_WRITE':code==='P2028'?'TRANSACTION_TIMEOUT':'EXECUTION_FAILED'};}

@@ -29,6 +29,8 @@ enum AccessScope {
 // ==========================================
 
 model User {
+  automationRulesOwned TaskAutomationRule[] @relation("TaskAutomationOwner")
+  automationEventsAuthored TaskAutomationEvent[] @relation("TaskAutomationEventActor")
   briefVersionsAuthored TaskBriefVersion[] @relation("TaskBriefVersionActor")
   recurringSchedulesOwned TaskRecurringSchedule[] @relation("RecurringScheduleOwner")
   recurringSchedulesAssigned TaskRecurringSchedule[] @relation("RecurringScheduleAssignee")
@@ -682,6 +684,8 @@ model ProjectBudget {
 }
 
 model Project {
+  automationRules TaskAutomationRule[]
+  automationEvents TaskAutomationEvent[]
   recurringSchedules TaskRecurringSchedule[]
   id          String  @id @default(uuid())
   projectCode String  @unique
@@ -794,6 +798,7 @@ enum Priority {
 }
 
 model Task {
+  automationEvents TaskAutomationEvent[]
   briefVersions TaskBriefVersion[]
   dependencySources TaskDependency[] @relation("DependencySource")
   dependencyTargets TaskDependency[] @relation("DependencyTarget")
@@ -1716,4 +1721,74 @@ model TaskRecurringOccurrence {
   task         Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
   createdAt    DateTime @default(now())
   @@unique([scheduleId, scheduledFor])
+}
+
+// TA1: project-scoped automation rules, durable event identity and execution ledger.
+model TaskAutomationRule {
+  id          String   @id @default(uuid())
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  ownerId     String?
+  owner       User?    @relation("TaskAutomationOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  name        String
+  status      String   @default("DRAFT")
+  revision    Int      @default(1)
+  triggerKind String
+  trigger     Json
+  conditions  Json
+  actions     Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  executions  TaskAutomationExecution[]
+
+  @@unique([id, projectId])
+  @@index([projectId, status, triggerKind])
+  @@index([ownerId])
+}
+
+model TaskAutomationEvent {
+  id           String   @id @default(uuid())
+  projectId    String
+  project      Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  taskId       String
+  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actorId      String?
+  actor        User?    @relation("TaskAutomationEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  kind         String
+  dedupeKey    String
+  payload      Json
+  status       String   @default("PENDING")
+  createdAt    DateTime @default(now())
+  processedAt  DateTime?
+  attempts     Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  lastFailure  String?
+  executions   TaskAutomationExecution[]
+
+  @@unique([id, projectId])
+  @@unique([projectId, dedupeKey])
+  @@index([status, createdAt, id])
+  @@index([status, nextAttemptAt, createdAt, id])
+  @@index([taskId])
+  @@index([actorId])
+}
+
+model TaskAutomationExecution {
+  id             String @id @default(uuid())
+  ruleId         String
+  ruleProjectId  String
+  rule           TaskAutomationRule @relation(fields: [ruleId, ruleProjectId], references: [id, projectId], onDelete: Cascade)
+  eventId        String
+  eventProjectId String
+  event          TaskAutomationEvent @relation(fields: [eventId, eventProjectId], references: [id, projectId], onDelete: Cascade)
+  ruleRevision   Int
+  status         String
+  plan           Json
+  reason         String?
+  createdAt      DateTime @default(now())
+  finishedAt     DateTime?
+
+  @@unique([eventId, ruleId])
+  @@index([ruleId, ruleProjectId])
+  @@index([eventId, eventProjectId])
 }

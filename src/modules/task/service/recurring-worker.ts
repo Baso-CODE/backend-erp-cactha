@@ -5,6 +5,7 @@ import { authorize, draftFromRow, lock, select, validateDraft } from "./recurrin
 import { assertCatchupAllowed, BacklogExpiredError, assertExecutionDatabase, executionEnabled, failurePlan, nextFairAttempt, nextOccurrence, occurrenceAt, requireExecutionEnabled, taskDate } from "./recurring-execution-contract";
 import { normalizeBriefDocument } from "./brief-document";
 import { captureInitialBrief } from "./brief-history";
+import { captureAutomationCreated } from "./automation-events";
 import { writeCustomValues } from "./task-custom-fields";
 
 type Candidate={id:string;version:number;nextRunAt:Date|null};
@@ -40,6 +41,7 @@ export async function executeRecurring(db:PrismaService,candidate:Candidate,now=
   const values=[...config.customValues,...(occurrence.publicationDate!==null&&publication?[{fieldId:publication.id,value:occurrence.publicationDate}]:[])];
   if(values.length)await writeCustomValues(tx,actorId,task,{expectedUpdatedAt:task.updatedAt.toISOString(),values});
   await captureInitialBrief(tx, task, actorId, "RECURRING");
+  await captureAutomationCreated(tx, task.id, actorId);
   await tx.taskRecurringOccurrence.create({data:{scheduleId:row.id,scheduledFor:row.nextRunAt,taskId:task.id}});
   if(task.assigneeId&&task.assigneeId!==actorId)await tx.notification.create({data:{recipientId:task.assigneeId,type:"TASK_ASSIGNED",title:"Task berulang ditugaskan",message:`Anda ditugaskan ke ${task.taskCode} - ${task.title}`,entity:"Task",entityId:task.id,actionUrl:"/internal/tasks",metadata:{taskCode:task.taskCode,projectId:task.projectId}}});
   await tx.auditLog.create({data:{userId:actorId,action:"CREATE",entity:"Task",entityId:task.id,details:{type:"TASK_RECURRING_GENERATED",scheduledFor:occurrence.scheduledFor,ordinal:occurrence.ordinal,taskCode:task.taskCode}}});
