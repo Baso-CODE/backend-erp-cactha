@@ -1,5 +1,8 @@
 import { Router } from "express";
-import { injectable } from "tsyringe";
+import { injectable, container } from "tsyringe";
+import { PrismaService } from "../prisma/prisma.service";
+import { ApiError } from "../../utils/api-error";
+import { readClientProofFile } from "../task/service/proof-client-handoff";
 
 import { authenticateToken } from "../../middleware/auth.middleware";
 import { validateBody } from "../../middleware/validateBody.middleware";
@@ -115,6 +118,9 @@ export class ClientPortalRouter {
       this.clientDocumentController.getDocuments,
     );
 
+    this.router.get("/approvals/:id/proof-file", authenticateToken, async (req, res, next) => {
+      try { const actor = (req as typeof req & {user?: {id?: string}}).user?.id; if (!actor) throw new ApiError("Autentikasi tidak valid.", 401); res.set("Cache-Control", "private, no-store"); const data = await readClientProofFile(container.resolve(PrismaService), actor, req.params.id); res.json({success:true,data}); } catch(e) { next(e); }
+    });
     this.router.get(
       "/approvals",
       authenticateToken,

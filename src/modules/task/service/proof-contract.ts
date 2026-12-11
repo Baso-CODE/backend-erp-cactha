@@ -1,0 +1,14 @@
+export const MAX_VERSIONS=100;
+export const PAGE_SIZE=10;
+export type ProofStatus='PENDING'|'APPROVED'|'REVISION_REQUIRED'|'WITHDRAWN';
+export type ProofDecision=Exclude<ProofStatus,'PENDING'>;
+function object(raw:unknown,keys:string[]):Record<string,unknown>{if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>!keys.includes(k)))throw Error('Payload review tidak valid.');return raw as Record<string,unknown>;}
+export function proofId(raw:unknown):string{if(typeof raw!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw))throw Error('Task ID tidak valid.');return raw;}
+function version(raw:unknown,min:number){if(typeof raw!=='number'||!Number.isSafeInteger(raw)||raw<min||raw>MAX_VERSIONS)throw Error('Versi review tidak valid.');return raw;}
+function note(raw:unknown,min:number,max:number){if(typeof raw!=='string')throw Error('Teks review tidak valid.');const s=raw.trim();if(s.length<min||s.length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s))throw Error('Panjang atau karakter teks review tidak valid.');return s;}
+export function parseSubmission(raw:unknown){const r=object(raw,['expectedVersion','content']);return {expectedVersion:version(r.expectedVersion,0),content:note(r.content,1,4000)};}
+export function parseDecision(raw:unknown):{expectedVersion:number;decision:ProofDecision;feedback:string|null}{const r=object(raw,['expectedVersion','decision','feedback']);if(r.decision!=='APPROVED'&&r.decision!=='REVISION_REQUIRED'&&r.decision!=='WITHDRAWN')throw Error('Keputusan review tidak valid.');const feedback=r.feedback===undefined||r.feedback===null?null:note(r.feedback,0,2000)||null;if(r.decision==='REVISION_REQUIRED'&&!feedback)throw Error('Feedback revisi wajib diisi.');return {expectedVersion:version(r.expectedVersion,1),decision:r.decision,feedback};}
+export function parsePage(raw:unknown){const r=object(raw,['page']);if(r.page===undefined)return 1;if(typeof r.page!=='string'||!/^\d{1,2}$/.test(r.page))throw Error('Halaman tidak valid.');const p=Number(r.page);if(p<1||p>Math.ceil(MAX_VERSIONS/PAGE_SIZE))throw Error('Halaman tidak valid.');return p;}
+export type PriorProof={version:number;status:string;submittedById:string|null};
+export function nextVersion(prior:PriorProof|null,expected:number){if((prior?.version??0)!==expected)throw Error('Versi berubah. Muat ulang.');if(prior?.status==='PENDING')throw Error('Review sebelumnya masih pending.');if(expected>=MAX_VERSIONS)throw Error('Batas versi review tercapai.');return expected+1;}
+export function decisionAllowed(prior:PriorProof|null,expected:number,decision:ProofDecision,actor:string,assignee:string|null,canSubmit:boolean,canReview:boolean){if(!prior||prior.version!==expected||prior.status!=='PENDING')return false;if(decision==='WITHDRAWN')return canSubmit&&prior.submittedById===actor;return canReview&&prior.submittedById!==actor&&assignee!==actor;}

@@ -29,6 +29,10 @@ enum AccessScope {
 // ==========================================
 
 model User {
+  authoredProofAnnotations TaskProofAnnotation[] @relation("TaskProofAnnotationAuthor")
+  resolvedProofAnnotations TaskProofAnnotation[] @relation("TaskProofAnnotationResolver")
+  submittedTaskProofs TaskProofRevision[] @relation("TaskProofSubmitter")
+  decidedTaskProofs TaskProofRevision[] @relation("TaskProofDecider")
   resourceCapacity ResourceCapacity?
   automationRulesOwned TaskAutomationRule[] @relation("TaskAutomationOwner")
   automationEventsAuthored TaskAutomationEvent[] @relation("TaskAutomationEventActor")
@@ -815,7 +819,78 @@ model ResourceCapacity {
   updatedAt DateTime @updatedAt
 }
 
+model TaskProofAsset {
+  revisionId String @id
+  revision   TaskProofRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  fileName   String
+  mimeType   String
+  sizeBytes  Int
+  sha256     String
+  bytes      Bytes
+  annotations TaskProofAnnotation[]
+}
+
+model TaskProofAnnotation {
+  id             String @id @default(uuid())
+  revisionId     String
+  asset          TaskProofAsset @relation(fields: [revisionId], references: [revisionId], onDelete: Cascade)
+  x              Int
+  y              Int
+  comment        String @db.Text
+  createdById    String?
+  createdBy      User? @relation("TaskProofAnnotationAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdByName  String
+  createdAt      DateTime @default(now())
+  resolvedById   String?
+  resolvedBy     User? @relation("TaskProofAnnotationResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+  resolvedByName String?
+  resolvedAt     DateTime?
+
+  @@index([revisionId, resolvedAt])
+  @@index([createdById])
+  @@index([resolvedById])
+}
+
+model TaskProofHandoff {
+  revisionId String @id
+  revision TaskProofRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+  deliverableId String @unique
+  deliverable Deliverable @relation(fields: [deliverableId], references: [id], onDelete: Restrict)
+  approvalId String @unique
+  approval ApprovalRequest @relation(fields: [approvalId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+}
+
+model TaskProofRevision {
+  handoff TaskProofHandoff?
+  asset TaskProofAsset?
+  reviewerId String?
+  reviewerName String?
+  reviewerAssignedAt DateTime?
+  reviewerRevision Int @default(0)
+  id              String @id @default(uuid())
+  taskId          String
+  task            Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  version         Int
+  status          String @default("PENDING")
+  content         String @db.Text
+  submittedById   String?
+  submittedBy     User? @relation("TaskProofSubmitter", fields: [submittedById], references: [id], onDelete: SetNull)
+  submittedByName String
+  submittedAt     DateTime @default(now())
+  decidedById     String?
+  decidedBy       User? @relation("TaskProofDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  decidedByName   String?
+  decidedAt       DateTime?
+  feedback        String? @db.Text
+
+  @@unique([taskId, version])
+  @@index([submittedById])
+  @@index([decidedById])
+}
+
 model Task {
+  proofRevisions TaskProofRevision[]
   effortEstimate TaskEffortEstimate?
   automationEvents TaskAutomationEvent[]
   briefVersions TaskBriefVersion[]
@@ -926,6 +1001,7 @@ enum ApprovalStatus {
 }
 
 model Deliverable {
+  proofHandoff TaskProofHandoff?
   id          String         @id @default(uuid())
   projectId   String
   project     Project        @relation(fields: [projectId], references: [id])
@@ -951,6 +1027,7 @@ model Deliverable {
 }
 
 model ApprovalRequest {
+  proofHandoff TaskProofHandoff?
   id            String      @id @default(uuid())
   deliverableId String
   deliverable   Deliverable @relation(fields: [deliverableId], references: [id])
