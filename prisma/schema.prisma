@@ -29,6 +29,7 @@ enum AccessScope {
 // ==========================================
 
 model User {
+  resourceCapacity ResourceCapacity?
   automationRulesOwned TaskAutomationRule[] @relation("TaskAutomationOwner")
   automationEventsAuthored TaskAutomationEvent[] @relation("TaskAutomationEventActor")
   briefVersionsAuthored TaskBriefVersion[] @relation("TaskBriefVersionActor")
@@ -798,7 +799,24 @@ enum Priority {
   HIGH
 }
 
+model TaskEffortEstimate {
+  taskId    String @id
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  minutes   Int?
+  revision  Int @default(1)
+  updatedAt DateTime @updatedAt
+}
+
+model ResourceCapacity {
+  userId    String @id
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  minutes   Int?
+  revision  Int @default(1)
+  updatedAt DateTime @updatedAt
+}
+
 model Task {
+  effortEstimate TaskEffortEstimate?
   automationEvents TaskAutomationEvent[]
   briefVersions TaskBriefVersion[]
   dependencySources TaskDependency[] @relation("DependencySource")
