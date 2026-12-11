@@ -26,6 +26,7 @@ import { normalizeBriefDocument, briefImageIds, assertBriefImageAttachments } fr
 
 import { clientReadWhere, taskClientFilter } from "./task-client-filter";
 import { timelineReadScope } from "./task-timeline";
+import { requireGlobalAllocation, assertAllocationTarget } from "./task-resource-allocation";
 
 import { withCommentCapabilities } from "./task-comment-thread";
 import { readCustomFields, readCustomValues, writeCustomField, customFieldPeople, writeCustomValues, lockCustomFields } from "./task-custom-fields";
@@ -1196,7 +1197,11 @@ export class TaskService {
     });
   }
 
-  async update(id: string, actorId: string, dto: UpdateTaskDTO, expectedUpdatedAt?: Date, timelineOnly = false) {
+  async update(id: string, actorId: string, dto: UpdateTaskDTO, expectedUpdatedAt?: Date, timelineOnly = false, allocationOnly = false) {
+    if (allocationOnly && (timelineOnly || !expectedUpdatedAt || !dto.assigneeId || Object.keys(dto).some(key => key !== "assigneeId"))) {
+      throw new ApiError("Input alokasi tidak valid.", 400);
+    }
+    if (allocationOnly) await this.prisma.$transaction(tx => requireGlobalAllocation(tx, actorId));
     const task = await this.getAccessibleTask(id, actorId, "task.update");
     if (expectedUpdatedAt && task.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
       throw new ApiError("Task telah berubah. Muat ulang dan pilih kembali.", 409);
@@ -1263,6 +1268,12 @@ export class TaskService {
       await this.lockTaskProject(tx, task.projectId);
 
       await this.assertTaskUnchanged(tx, task);
+      if (allocationOnly) {
+        await requireGlobalAllocation(tx, actorId);
+        if (task.status === "COMPLETED") throw new ApiError("Task selesai tidak dapat dialokasikan.", 409);
+        await assertAllocationTarget(tx, dto.assigneeId!);
+        if (task.assigneeId === dto.assigneeId) return task;
+      }
       if (timelineOnly) {
         const read = await timelineReadScope(tx, actorId, "task.read");
         const write = await timelineReadScope(tx, actorId, "task.update");
@@ -1299,7 +1310,7 @@ export class TaskService {
           id,
         },
         data: {
-          ...(timelineOnly && { updatedAt: new Date(Math.max(Date.now(), task.updatedAt.getTime() + 1)) }),
+          ...((timelineOnly || allocationOnly) && { updatedAt: new Date(Math.max(Date.now(), task.updatedAt.getTime() + 1)) }),
           ...(normalizedTitle !== undefined && {
             title: normalizedTitle,
           }),
