@@ -2,6 +2,7 @@ import { ApprovalStatus, NotificationType } from "@prisma/client";
 import { injectable } from "tsyringe";
 
 import { ApiError } from "../../../utils/api-error";
+import { assertClientDecision } from "../../task/service/proof-client-handoff";
 import { PrismaService } from "../../prisma/prisma.service";
 import { ClientPortalAccessService } from "./client-portal-access.service";
 
@@ -55,6 +56,7 @@ export class ClientApprovalService {
             dueDate: true,
             submittedAt: true,
             approvedAt: true,
+            proofHandoff: { select: { approvalId: true } },
 
             project: {
               select: {
@@ -83,7 +85,7 @@ export class ClientApprovalService {
     });
 
     return approvals.map(({ deliverable, ...approval }) => {
-      const { attachments, ...safeDeliverable } = deliverable;
+      const { attachments, proofHandoff, ...safeDeliverable } = deliverable;
 
       const isVisible = [
         "PENDING_CLIENT_APPROVAL",
@@ -96,7 +98,8 @@ export class ClientApprovalService {
         deliverable: {
           ...safeDeliverable,
           fileUrl: null,
-          hasFile: isVisible && attachments.length > 0,
+          hasFile: isVisible && (attachments.length > 0 || proofHandoff?.approvalId === approval.id),
+          proofFile: isVisible && proofHandoff?.approvalId === approval.id,
         },
       };
     });
@@ -121,27 +124,19 @@ export class ClientApprovalService {
     const now = new Date();
 
     const result = await this.prisma.$transaction(async (tx) => {
-      const updatedApproval = await tx.approvalRequest.update({
-        where: {
-          id: approval.id,
-        },
-        data: {
-          status: ApprovalStatus.APPROVED,
-          approverId: context.contactId,
-          feedback: null,
-          respondedAt: now,
-        },
+      await assertClientDecision(tx, actorId, context.clientId, context.contactId, approval.id, approval.deliverable.projectId);
+      const changed = await tx.approvalRequest.updateMany({
+        where: { id: approval.id, clientId: context.clientId, status: ApprovalStatus.PENDING_CLIENT_APPROVAL, deliverable: { project: { clientId: context.clientId } } },
+        data: { status: ApprovalStatus.APPROVED, approverId: context.contactId, feedback: null, respondedAt: now },
       });
+      if (changed.count !== 1) throw new ApiError("Approval sudah diputuskan. Muat ulang.", 409);
+      const updatedApproval = await tx.approvalRequest.findUniqueOrThrow({ where: { id: approval.id } });
 
-      await tx.deliverable.update({
-        where: {
-          id: approval.deliverableId,
-        },
-        data: {
-          status: ApprovalStatus.APPROVED,
-          approvedAt: now,
-        },
+      const changedDeliverable = await tx.deliverable.updateMany({
+        where: { id: approval.deliverableId, status: ApprovalStatus.PENDING_CLIENT_APPROVAL, project: { clientId: context.clientId } },
+        data: { status: ApprovalStatus.APPROVED, approvedAt: now },
       });
+      if (changedDeliverable.count !== 1) throw new ApiError("Status deliverable berubah. Muat ulang.", 409);
 
       await tx.auditLog.create({
         data: {
@@ -197,27 +192,19 @@ export class ClientApprovalService {
     const now = new Date();
 
     const result = await this.prisma.$transaction(async (tx) => {
-      const updatedApproval = await tx.approvalRequest.update({
-        where: {
-          id: approval.id,
-        },
-        data: {
-          status: ApprovalStatus.REVISION_REQUIRED,
-          approverId: context.contactId,
-          feedback: feedback.trim(),
-          respondedAt: now,
-        },
+      await assertClientDecision(tx, actorId, context.clientId, context.contactId, approval.id, approval.deliverable.projectId);
+      const changed = await tx.approvalRequest.updateMany({
+        where: { id: approval.id, clientId: context.clientId, status: ApprovalStatus.PENDING_CLIENT_APPROVAL, deliverable: { project: { clientId: context.clientId } } },
+        data: { status: ApprovalStatus.REVISION_REQUIRED, approverId: context.contactId, feedback: feedback.trim(), respondedAt: now },
       });
+      if (changed.count !== 1) throw new ApiError("Approval sudah diputuskan. Muat ulang.", 409);
+      const updatedApproval = await tx.approvalRequest.findUniqueOrThrow({ where: { id: approval.id } });
 
-      await tx.deliverable.update({
-        where: {
-          id: approval.deliverableId,
-        },
-        data: {
-          status: ApprovalStatus.REVISION_REQUIRED,
-          approvedAt: null,
-        },
+      const changedDeliverable = await tx.deliverable.updateMany({
+        where: { id: approval.deliverableId, status: ApprovalStatus.PENDING_CLIENT_APPROVAL, project: { clientId: context.clientId } },
+        data: { status: ApprovalStatus.REVISION_REQUIRED, approvedAt: null },
       });
+      if (changedDeliverable.count !== 1) throw new ApiError("Status deliverable berubah. Muat ulang.", 409);
 
       await tx.auditLog.create({
         data: {
@@ -260,6 +247,7 @@ export class ClientApprovalService {
       where: {
         id: approvalId,
         clientId,
+        deliverable: { project: { clientId } },
       },
       select: {
         id: true,
