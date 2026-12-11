@@ -29,6 +29,9 @@ enum AccessScope {
 // ==========================================
 
 model User {
+  timesheetWeeks TaskTimesheetWeek[]
+  activeTimeTimer TaskTimeTimer?
+  timeEntries TaskTimeEntry[]
   authoredProofAnnotations TaskProofAnnotation[] @relation("TaskProofAnnotationAuthor")
   resolvedProofAnnotations TaskProofAnnotation[] @relation("TaskProofAnnotationResolver")
   submittedTaskProofs TaskProofRevision[] @relation("TaskProofSubmitter")
@@ -889,7 +892,57 @@ model TaskProofRevision {
   @@index([decidedById])
 }
 
+model TaskTimeEntry {
+  id String @id
+  taskId String
+  task Task @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  startedAt DateTime
+  endedAt DateTime
+  minutes Int
+  note String @default("")
+  revision Int @default(1)
+  voidedAt DateTime?
+  voidReason String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, startedAt])
+  @@index([taskId, startedAt])
+}
+
+model TaskTimesheetWeek {
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  weekStart DateTime
+  status String
+  revision Int @default(1)
+  totalMinutes Int
+  entryCount Int
+  submittedAt DateTime
+  decidedAt DateTime?
+  decidedById String?
+  feedback String?
+
+  @@id([userId, weekStart])
+  @@index([weekStart, status])
+}
+
+model TaskTimeTimer {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  id String @unique
+  taskId String
+  task Task @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  startedAt DateTime
+
+  @@index([taskId])
+}
+
 model Task {
+  activeTimeTimers TaskTimeTimer[]
+  timeEntries TaskTimeEntry[]
   proofRevisions TaskProofRevision[]
   effortEstimate TaskEffortEstimate?
   automationEvents TaskAutomationEvent[]
