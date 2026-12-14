@@ -12,6 +12,7 @@ import { UpdateRolePermissionsDTO } from "./dto/update-role-permissions.dto";
 import { UpdateRoleDTO } from "./dto/update-role.dto";
 import { UpdateUserDTO } from "./dto/update-user.dto";
 import { RbacController } from "./rbac.controller";
+import { registerInvitationAdmin } from "./invitation-http";
 
 @injectable()
 export class RbacRouter {
@@ -22,6 +23,7 @@ export class RbacRouter {
   }
 
   private initializeRoutes = (): void => {
+    registerInvitationAdmin(this.router);
     this.router.get(
       "/roles",
       authenticateToken,
@@ -128,6 +130,10 @@ export class RbacRouter {
       "/users",
       authenticateToken,
       requirePermissions("admin.user.create"),
+      (_req, res, next) => {
+        if (process.env.NODE_ENV === "production" || process.env.ACCOUNT_INVITATION_ENABLED === "true") { res.status(410).json({success:false,message:"Gunakan undangan untuk membuat akun internal."}); return; }
+        next();
+      },
       validateBody(CreateUserDTO),
       this.rbacController.createUser,
     );

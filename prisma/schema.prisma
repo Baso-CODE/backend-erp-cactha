@@ -29,6 +29,7 @@ enum AccessScope {
 // ==========================================
 
 model User {
+  internalPasswordReset InternalPasswordReset?
   authoredProofAnnotations TaskProofAnnotation[] @relation("TaskProofAnnotationAuthor")
   resolvedProofAnnotations TaskProofAnnotation[] @relation("TaskProofAnnotationResolver")
   submittedTaskProofs TaskProofRevision[] @relation("TaskProofSubmitter")
@@ -1898,4 +1899,33 @@ model ProjectAutomationSetting {
   updatedAt DateTime @updatedAt
 
   @@index([enabled, projectId])
+}
+
+model InternalAccountInvitation {
+  id             String   @id @default(uuid())
+  email          String   @unique
+  name           String
+  roleIds        String[]
+  invitedById    String
+  status         String
+  tokenHash      String?  @unique
+  revision       Int      @default(1)
+  deliveryStatus String
+  createdAt      DateTime @default(now())
+  lastIssuedAt   DateTime
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  cancelledAt    DateTime?
+
+  @@index([invitedById, createdAt])
+}
+
+model InternalPasswordReset {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String? @unique
+  credentialStamp String?
+  lastIssuedAt DateTime
+  expiresAt DateTime
+  consumedAt DateTime?
 }

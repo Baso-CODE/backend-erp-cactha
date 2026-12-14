@@ -6,6 +6,8 @@ import { injectable } from "tsyringe";
 
 import { PrismaService } from "../prisma/prisma.service";
 import { ChangePasswordDTO } from "./dto/change-password.dto";
+import { assertInternalPassword } from "./reset-contract";
+import { ApiError } from "../../utils/api-error";
 import { LoginDTO } from "./dto/login.dto";
 import { deviceLabel } from "./auth-session-device";
 import { AuthSessionService, type IssuedSession } from "./auth-session.service";
@@ -191,6 +193,8 @@ export class AuthService {
         id: true,
         password: true,
         isActive: true,
+        clientContact: { select: { id: true } },
+        roles: { select: { role: { select: { code: true } } } },
       },
     });
 
@@ -198,6 +202,11 @@ export class AuthService {
       throw new Error("User tidak ditemukan atau sudah tidak aktif.");
     }
 
+    const internal = !user.clientContact && !user.roles.some(r => r.role.code === "CLIENT");
+    if (internal) {
+      if (!refreshEnabled()) throw new ApiError("Perubahan password internal memerlukan refresh session aktif.",503);
+      assertInternalPassword(data.newPassword);
+    }
     const validPassword = await argon2.verify(
       user.password,
       data.currentPassword,
@@ -215,7 +224,7 @@ export class AuthService {
       );
     }
 
-    const hashedPassword = await argon2.hash(data.newPassword);
+    const hashedPassword = await argon2.hash(data.newPassword, { type: argon2.argon2id });
 
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
