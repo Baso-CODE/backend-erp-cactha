@@ -10,6 +10,8 @@ import { AuthController } from "./auth.controller";
 import { authOriginGuard, refreshEnabled } from "./auth-session-http";
 import { ChangePasswordDTO } from "./dto/change-password.dto";
 import { LoginDTO } from "./dto/login.dto";
+import { registerInvitationActivation } from "../rbac/invitation-http";
+import { registerPasswordReset } from "./password-reset-http";
 
 @injectable()
 export class AuthRouter {
@@ -20,6 +22,8 @@ export class AuthRouter {
   }
 
   private initializeRoutes = (): void => {
+    registerInvitationActivation(this.router);
+    registerPasswordReset(this.router);
     this.router.post(
       "/login",
       authOriginGuard,

@@ -5,6 +5,7 @@ import {
   IsArray,
   IsBoolean,
   IsEmail,
+  IsISO8601,
   IsOptional,
   IsString,
   IsUUID,
@@ -12,6 +13,10 @@ import {
 } from "class-validator";
 
 export class UpdateUserDTO {
+  @IsISO8601({ strict: true })
+  @IsOptional()
+  expectedUpdatedAt?: string;
+
   @IsEmail({}, { message: "Format email tidak valid" })
   @IsOptional()
   email?: string;

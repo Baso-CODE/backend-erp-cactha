@@ -10,6 +10,8 @@ import { QueryUserDTO } from "./dto/query-user.dto";
 import { UpdateRoleDTO } from "./dto/update-role.dto";
 import { UpdateUserDTO } from "./dto/update-user.dto";
 import { PermissionRegistryLoader } from "./permission-registry.loader";
+import { lockAdmin, managedTarget, activeRoles, protectOwner, revokeUserSessions } from "./user-admin-guard";
+import { assertExpectedVersion, sameRoleIds } from "./user-admin-policy";
 
 @injectable()
 export class RbacService {
@@ -129,301 +131,67 @@ export class RbacService {
   }
 
   async createUser(data: CreateUserDTO, actorId: string) {
-    const existing = await this.prisma.user.findUnique({
-      where: { email: data.email },
-    });
-
-    if (existing) {
-      throw new Error("Email sudah terdaftar. Gunakan email lain.");
-    }
-
-    const roleIds = [...new Set(data.roleIds)];
-
-    await this.validateRoleIds(roleIds);
-
+    if (typeof data.password !== "string" || data.password.length < 8 || typeof data.name !== "string" || !data.name.trim() || typeof data.email !== "string" || !data.email.trim() || (data.isActive !== undefined && typeof data.isActive !== "boolean")) throw new ApiError("Data user tidak valid.", 400);
     const hashedPassword = await argon2.hash(data.password);
-
     return this.prisma.$transaction(async (tx) => {
+      const actor = await lockAdmin(tx, actorId, "admin.user.create");
+      const roles = await activeRoles(tx, data.roleIds, actor);
+      if (await tx.user.findUnique({where:{email:data.email},select:{id:true}})) throw new ApiError("Email sudah terdaftar.",409);
       const created = await tx.user.create({
-        data: {
-          email: data.email,
-          name: data.name,
-          password: hashedPassword,
-          isActive: data.isActive ?? true,
-          roles: {
-            create: roleIds.map((roleId) => ({
-              role: {
-                connect: { id: roleId },
-              },
-            })),
-          },
-        },
-        select: {
-          id: true,
-          email: true,
-          name: true,
-          isActive: true,
-          createdAt: true,
-          roles: {
-            select: {
-              role: {
-                select: {
-                  id: true,
-                  code: true,
-                  name: true,
-                },
-              },
-            },
-          },
-        },
+        data: {email:data.email,name:data.name.trim(),password:hashedPassword,isActive:data.isActive??true,roles:{create:roles.map(role=>({role:{connect:{id:role.id}}}))}},
+        select: {id:true,email:true,name:true,isActive:true,createdAt:true,roles:{select:{role:{select:{id:true,code:true,name:true}}}}},
       });
-
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          action: "CREATE",
-          entity: "User",
-          entityId: created.id,
-          details: {
-            name: created.name,
-            email: created.email,
-            isActive: created.isActive,
-            roles: created.roles.map(({ role }) => ({
-              id: role.id,
-              code: role.code,
-              name: role.name,
-            })),
-          },
-        },
-      });
-
+      await tx.auditLog.create({data:{userId:actorId,action:"CREATE",entity:"User",entityId:created.id,details:{name:created.name,email:created.email,isActive:created.isActive,roles:created.roles.map(r=>r.role)}}});
       return created;
     });
   }
 
   async updateUser(id: string, data: UpdateUserDTO, actorId: string) {
-    const existing = await this.prisma.user.findUnique({
-      where: { id },
-      include: {
-        roles: {
-          include: {
-            role: true,
-          },
-        },
-      },
-    });
-
-    if (!existing) {
-      throw new Error("User tidak ditemukan.");
-    }
-
-    if (data.email && data.email !== existing.email) {
-      const emailConflict = await this.prisma.user.findUnique({
-        where: { email: data.email },
-      });
-
-      if (emailConflict) {
-        throw new Error("Email sudah digunakan oleh user lain.");
-      }
-    }
-
-    let roleIds: string[] | undefined;
-
-    if (data.roleIds) {
-      roleIds = [...new Set(data.roleIds)];
-      await this.validateRoleIds(roleIds);
-    }
-
-    const hashedPassword = data.password
-      ? await argon2.hash(data.password)
-      : undefined;
-
+    if ((data.email !== undefined && (typeof data.email !== "string" || !data.email.trim())) || (data.name !== undefined && (typeof data.name !== "string" || !data.name.trim())) || (data.isActive !== undefined && typeof data.isActive !== "boolean") || (data.password !== undefined && (typeof data.password !== "string" || data.password.length < 8)) || (data.roleIds !== undefined && !Array.isArray(data.roleIds))) throw new ApiError("Data user tidak valid.",400);
+    if (data.password !== undefined) throw new ApiError("Password ditentukan oleh pemilik akun. Gunakan self-service reset.",403);
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.user.update({
-        where: { id },
-        data: {
-          ...(data.email !== undefined && { email: data.email }),
-          ...(data.name !== undefined && { name: data.name }),
-          ...(hashedPassword !== undefined && { password: hashedPassword }),
-          ...(data.isActive !== undefined && { isActive: data.isActive }),
-
-          ...(roleIds !== undefined && {
-            roles: {
-              deleteMany: {},
-              create: roleIds.map((roleId) => ({
-                role: {
-                  connect: { id: roleId },
-                },
-              })),
-            },
-          }),
-        },
-        select: {
-          id: true,
-          email: true,
-          name: true,
-          isActive: true,
-          updatedAt: true,
-          roles: {
-            select: {
-              role: {
-                select: {
-                  id: true,
-                  code: true,
-                  name: true,
-                },
-              },
-            },
-          },
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          action: "UPDATE",
-          entity: "User",
-          entityId: id,
-          details: {
-            before: {
-              name: existing.name,
-              email: existing.email,
-              isActive: existing.isActive,
-              roles: existing.roles.map(({ role }) => ({
-                id: role.id,
-                code: role.code,
-                name: role.name,
-              })),
-            },
-            after: {
-              name: updated.name,
-              email: updated.email,
-              isActive: updated.isActive,
-              roles: updated.roles.map(({ role }) => ({
-                id: role.id,
-                code: role.code,
-                name: role.name,
-              })),
-            },
-          },
-        },
-      });
-
+      const actor = await lockAdmin(tx, actorId, "admin.user.update");
+      const existing = await managedTarget(tx, actorId, id, actor);
+      assertExpectedVersion(data.expectedUpdatedAt, existing.updatedAt);
+      const roles = data.roleIds !== undefined ? await activeRoles(tx,data.roleIds,actor) : existing.roles.map(r=>r.role);
+      const roleChanged = data.roleIds !== undefined && !sameRoleIds(roles.map(r=>r.id),existing.roles.map(r=>r.roleId));
+      const nextActive = data.isActive ?? existing.isActive;
+      await protectOwner(tx,existing,nextActive,roles);
+      const emailChanged = data.email !== undefined && data.email !== existing.email;
+      if (emailChanged) throw new ApiError("Email login memerlukan prosedur perubahan email terverifikasi.",403);
+      const statusChanged = nextActive !== existing.isActive;
+      const name = data.name?.trim() ?? existing.name;
+      const select = {id:true,email:true,name:true,isActive:true,updatedAt:true,roles:{select:{role:{select:{id:true,code:true,name:true}}}}} as const;
+      if (!roleChanged && !emailChanged && !statusChanged && name === existing.name) return tx.user.findUniqueOrThrow({where:{id},select});
+      const updated = await tx.user.update({where:{id},data:{name,email:data.email??existing.email,isActive:nextActive,updatedAt:new Date(Math.max(Date.now(),existing.updatedAt.getTime()+1)),...(roleChanged?{roles:{deleteMany:{},create:roles.map(role=>({role:{connect:{id:role.id}}}))}}:{})},select});
+      if (roleChanged || emailChanged || statusChanged) await revokeUserSessions(tx,id,"ADMIN_ACCOUNT_CHANGED");
+      await tx.auditLog.create({data:{userId:actorId,action:"UPDATE",entity:"User",entityId:id,details:{before:{name:existing.name,email:existing.email,isActive:existing.isActive,roles:existing.roles.map(r=>({id:r.role.id,code:r.role.code,name:r.role.name}))},after:{name:updated.name,email:updated.email,isActive:updated.isActive,roles:updated.roles.map(r=>r.role)},passwordChanged:false}}});
       return updated;
     });
   }
 
   async deleteUser(id: string, actorId: string) {
-    const existing = await this.prisma.user.findUnique({
-      where: { id },
-      include: {
-        roles: {
-          include: {
-            role: true,
-          },
-        },
-      },
+    return this.prisma.$transaction(async(tx)=>{
+      const actor=await lockAdmin(tx,actorId,"admin.user.delete");
+      const existing=await managedTarget(tx,actorId,id,actor);
+      await protectOwner(tx,existing,false,[]);
+      await tx.user.delete({where:{id}});
+      await tx.auditLog.create({data:{userId:actorId,action:"DELETE",entity:"User",entityId:id,details:{name:existing.name,email:existing.email,roles:existing.roles.map(r=>({id:r.role.id,code:r.role.code,name:r.role.name}))}}});
+      return {message:`User "${existing.name}" berhasil dihapus.`};
     });
-
-    if (!existing) {
-      throw new Error("User tidak ditemukan.");
-    }
-
-    if (id === actorId) {
-      throw new Error("Anda tidak dapat menghapus akun Anda sendiri.");
-    }
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.user.delete({
-        where: { id },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          action: "DELETE",
-          entity: "User",
-          entityId: id,
-          details: {
-            name: existing.name,
-            email: existing.email,
-            roles: existing.roles.map(({ role }) => ({
-              id: role.id,
-              code: role.code,
-              name: role.name,
-            })),
-          },
-        },
-      });
-    });
-
-    return {
-      message: `User "${existing.name}" berhasil dihapus.`,
-    };
   }
 
   async toggleUserStatus(id: string, actorId: string) {
-    const existing = await this.prisma.user.findUnique({
-      where: { id },
+    return this.prisma.$transaction(async(tx)=>{
+      const actor=await lockAdmin(tx,actorId,"admin.user.update");
+      const existing=await managedTarget(tx,actorId,id,actor);
+      const newStatus=!existing.isActive;
+      await protectOwner(tx,existing,newStatus,existing.roles.map(r=>r.role));
+      const updated=await tx.user.update({where:{id},data:{isActive:newStatus,updatedAt:new Date(Math.max(Date.now(),existing.updatedAt.getTime()+1))},select:{id:true,name:true,email:true,isActive:true,updatedAt:true,roles:{select:{role:{select:{id:true,code:true,name:true}}}}}});
+      await revokeUserSessions(tx,id,"ADMIN_ACCOUNT_CHANGED");
+      await tx.auditLog.create({data:{userId:actorId,action:newStatus?"ACTIVATE":"DEACTIVATE",entity:"User",entityId:id,details:{previousStatus:existing.isActive,newStatus}}});
+      return {message:`User "${updated.name}" berhasil ${newStatus?"diaktifkan":"dinonaktifkan"}.`,data:updated};
     });
-
-    if (!existing) {
-      throw new Error("User tidak ditemukan.");
-    }
-
-    if (id === actorId) {
-      throw new Error("Anda tidak dapat menonaktifkan akun Anda sendiri.");
-    }
-
-    const newStatus = !existing.isActive;
-
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const result = await tx.user.update({
-        where: { id },
-        data: {
-          isActive: newStatus,
-        },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          isActive: true,
-          roles: {
-            select: {
-              role: {
-                select: {
-                  id: true,
-                  code: true,
-                  name: true,
-                },
-              },
-            },
-          },
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          action: newStatus ? "ACTIVATE" : "DEACTIVATE",
-          entity: "User",
-          entityId: id,
-          details: {
-            previousStatus: existing.isActive,
-            newStatus,
-          },
-        },
-      });
-
-      return result;
-    });
-
-    return {
-      message: `User "${updated.name}" berhasil ${
-        newStatus ? "diaktifkan" : "dinonaktifkan"
-      }.`,
-      data: updated,
-    };
   }
 
   // ==========================================
@@ -507,7 +275,9 @@ export class RbacService {
     }[],
     actorId: string,
   ) {
-    const role = await this.prisma.role.findUnique({
+    await this.prisma.$transaction(async (tx) => {
+      await lockAdmin(tx, actorId, "admin.permission.manage", true);
+    const role = await tx.role.findUnique({
       where: { id: roleId },
       select: {
         id: true,
@@ -536,7 +306,7 @@ export class RbacService {
       throw new ApiError("Permission tidak boleh duplikat.", 400);
     }
 
-    const existingPermissions = await this.prisma.permission.findMany({
+    const existingPermissions = await tx.permission.findMany({
       where: {
         id: {
           in: uniquePermissionIds,
@@ -589,7 +359,7 @@ export class RbacService {
       }
     }
 
-    const before = await this.prisma.rolePermission.findMany({
+    const before = await tx.rolePermission.findMany({
       where: {
         roleId,
       },
@@ -604,7 +374,6 @@ export class RbacService {
       },
     });
 
-    await this.prisma.$transaction(async (tx) => {
       await tx.rolePermission.deleteMany({
         where: {
           roleId,
@@ -643,7 +412,9 @@ export class RbacService {
     return this.getRoleById(roleId);
   }
   async createRole(data: CreateRoleDTO, actorId: string) {
-    const existing = await this.prisma.role.findUnique({
+    return this.prisma.$transaction(async (tx) => {
+      await lockAdmin(tx, actorId, "admin.role.create", true);
+    const existing = await tx.role.findUnique({
       where: {
         code: data.code,
       },
@@ -656,7 +427,6 @@ export class RbacService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
       const role = await tx.role.create({
         data: {
           code: data.code,
@@ -695,7 +465,9 @@ export class RbacService {
   }
 
   async updateRole(roleId: string, data: UpdateRoleDTO, actorId: string) {
-    const existing = await this.prisma.role.findUnique({
+    return this.prisma.$transaction(async (tx) => {
+      await lockAdmin(tx, actorId, "admin.role.update", true);
+    const existing = await tx.role.findUnique({
       where: {
         id: roleId,
       },
@@ -709,7 +481,6 @@ export class RbacService {
       throw new ApiError("Role OWNER tidak dapat dinonaktifkan.", 400);
     }
 
-    return this.prisma.$transaction(async (tx) => {
       const updated = await tx.role.update({
         where: {
           id: roleId,
@@ -762,60 +533,16 @@ export class RbacService {
   }
 
   async deleteRole(roleId: string, actorId: string) {
-    const existing = await this.prisma.role.findUnique({
-      where: {
-        id: roleId,
-      },
-      include: {
-        _count: {
-          select: {
-            users: true,
-            permissions: true,
-          },
-        },
-      },
+    return this.prisma.$transaction(async (tx) => {
+      await lockAdmin(tx, actorId, "admin.role.delete", true);
+      const existing = await tx.role.findUnique({where:{id:roleId},include:{_count:{select:{users:true,permissions:true}}}});
+      if (!existing) throw new ApiError("Role tidak ditemukan.",404);
+      if (existing.isSystem || existing.code === "OWNER" || existing.code === "CLIENT") throw new ApiError("System role tidak dapat dihapus.",400);
+      if (existing._count.users > 0) throw new ApiError("Role masih digunakan oleh user.",400);
+      await tx.role.delete({where:{id:roleId}});
+      await tx.auditLog.create({data:{userId:actorId,action:"DELETE",entity:"Role",entityId:roleId,details:{code:existing.code,name:existing.name,permissions:existing._count.permissions}}});
+      return {message: `Role "${existing.name}" berhasil dihapus.`};
     });
-
-    if (!existing) {
-      throw new ApiError("Role tidak ditemukan.", 404);
-    }
-
-    if (existing.isSystem) {
-      throw new ApiError("System role tidak dapat dihapus.", 400);
-    }
-
-    if (existing._count.users > 0) {
-      throw new ApiError(
-        `Role "${existing.name}" masih digunakan oleh ${existing._count.users} user.`,
-        400,
-      );
-    }
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.role.delete({
-        where: {
-          id: roleId,
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          action: "DELETE",
-          entity: "Role",
-          entityId: roleId,
-          details: {
-            code: existing.code,
-            name: existing.name,
-            permissions: existing._count.permissions,
-          },
-        },
-      });
-    });
-
-    return {
-      message: `Role "${existing.name}" berhasil dihapus.`,
-    };
   }
 
   // ==========================================
@@ -1053,23 +780,4 @@ export class RbacService {
   // PRIVATE HELPERS
   // ==========================================
 
-  private async validateRoleIds(roleIds: string[]): Promise<void> {
-    const roles = await this.prisma.role.findMany({
-      where: {
-        id: {
-          in: roleIds,
-        },
-        isActive: true,
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    if (roles.length !== roleIds.length) {
-      throw new Error(
-        "Satu atau lebih role tidak valid atau sudah tidak aktif.",
-      );
-    }
-  }
 }
