@@ -3,7 +3,7 @@ import {ApiError} from '../../../utils/api-error';
 export function proofDatabaseMode(env:NodeJS.ProcessEnv=process.env){return env.NODE_ENV==='development'?'DEVELOPMENT':env.NODE_ENV==='production'?'PRODUCTION':null;}
 export async function requireProofDatabase(tx:Prisma.TransactionClient){
  const mode=proofDatabaseMode();if(!mode)throw new ApiError('Mode database proof tidak didukung.',409);
- const rows=await tx.$queryRaw<{ok:boolean}[]>`SELECT COALESCE(current_schema()='public' AND ((${mode}='DEVELOPMENT' AND current_database()='development') OR (${mode}='PRODUCTION' AND current_database()='erp_catha' AND current_user='catha_app'))
+ const rows=await tx.$queryRaw<{ok:boolean}[]>`SELECT COALESCE(current_schema()='public' AND ((${mode}='DEVELOPMENT' AND current_database()='development') OR (${mode}='PRODUCTION' AND current_database()='erp_catha' AND current_user='catha_runtime'))
  AND obj_description(to_regclass('public."TaskProofRevision"'),'pg_class')='CATHA_APPROVAL_AP2_' || ${mode}
  AND obj_description(to_regclass('public."TaskProofAsset"'),'pg_class')='CATHA_APPROVAL_AP4_' || ${mode}
  AND obj_description(to_regclass('public."TaskProofAnnotation"'),'pg_class')='CATHA_APPROVAL_AP4_' || ${mode}

@@ -30,7 +30,7 @@ export async function assertDependencyTransition(tx: Prisma.TransactionClient, i
 export const TD_RELEASE_MARKER = "CATHA_TASK_DEPENDENCIES_TD8_PRODUCTION";
 export function dependencyEnabled(env:NodeJS.ProcessEnv=process.env):boolean {
   if(env.NODE_ENV==="development")return true;
-  return env.NODE_ENV==="production" && env.TASK_DEPENDENCIES_PRODUCTION_ENABLED==="true" && env.TASK_DEPENDENCIES_PRODUCTION_DATABASE==="erp_catha" && env.TASK_DEPENDENCIES_PRODUCTION_ROLE==="catha_app";
+  return env.NODE_ENV==="production" && env.TASK_DEPENDENCIES_PRODUCTION_ENABLED==="true" && env.TASK_DEPENDENCIES_PRODUCTION_DATABASE==="erp_catha" && env.TASK_DEPENDENCIES_PRODUCTION_ROLE==="catha_runtime";
 }
 export async function dependencyDatabaseReady(tx:Prisma.TransactionClient):Promise<boolean>{
   if(!dependencyEnabled())return false;
