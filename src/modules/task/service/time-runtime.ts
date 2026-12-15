@@ -3,7 +3,7 @@ import {ApiError} from '../../../utils/api-error';
 export function timeDatabaseMode(env:NodeJS.ProcessEnv=process.env){return env.NODE_ENV==='development'?'DEVELOPMENT':env.NODE_ENV==='production'?'PRODUCTION':null;}
 export async function requireTimeDatabase(tx:Prisma.TransactionClient){
  const mode=timeDatabaseMode();if(!mode)throw new ApiError('Mode database Time Tracking tidak didukung.',409);
- const rows=await tx.$queryRaw<{ok:boolean}[]>`SELECT COALESCE(current_schema()='public' AND ((${mode}='DEVELOPMENT' AND current_database()='development') OR (${mode}='PRODUCTION' AND current_database()='erp_catha' AND current_user='catha_app'))
+ const rows=await tx.$queryRaw<{ok:boolean}[]>`SELECT COALESCE(current_schema()='public' AND ((${mode}='DEVELOPMENT' AND current_database()='development') OR (${mode}='PRODUCTION' AND current_database()='erp_catha' AND current_user='catha_runtime'))
  AND obj_description(to_regclass('public."TaskTimeEntry"'),'pg_class')='CATHA_TIME_TT2_' || ${mode}
  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public."TaskTimeEntry"') AND convalidated AND conname IN ('TaskTimeEntry_pkey','TaskTimeEntry_taskId_fkey','TaskTimeEntry_userId_fkey','TaskTimeEntry_interval_check','TaskTimeEntry_revision_check','TaskTimeEntry_note_check','TaskTimeEntry_void_check'))=7
  AND (SELECT count(*) FROM pg_index WHERE indrelid=to_regclass('public."TaskTimeEntry"') AND indexrelid IN (to_regclass('public."TaskTimeEntry_userId_startedAt_idx"'),to_regclass('public."TaskTimeEntry_taskId_startedAt_idx"')) AND indisvalid AND indisready)=2
