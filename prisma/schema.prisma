@@ -29,6 +29,12 @@ enum AccessScope {
 // ==========================================
 
 model User {
+  knowledgeFolderGrants KnowledgeFolderGrant[] @relation("KnowledgeFolderGrantUser")
+  knowledgeAttachments KnowledgeAttachment[] @relation("KnowledgeAttachmentUploader")
+  knowledgeVersionsAuthored KnowledgeDocumentVersion[] @relation("KnowledgeDocumentVersionActor")
+  knowledgeFolders KnowledgeFolder[] @relation("KnowledgeFolderCreator")
+  knowledgeDocumentsCreated KnowledgeDocument[] @relation("KnowledgeDocumentCreator")
+  knowledgeDocumentsEdited KnowledgeDocument[] @relation("KnowledgeDocumentEditor")
   timesheetWeeks TaskTimesheetWeek[]
   activeTimeTimer TaskTimeTimer?
   timeEntries TaskTimeEntry[]
@@ -1981,4 +1987,91 @@ model TaskTimesheetWeek {
 
   @@id([userId, weekStart])
   @@index([weekStart, status])
+}
+
+// DKB1-DKB2 — Internal knowledge base, phase 1.
+model KnowledgeFolder {
+  restricted Boolean @default(false)
+  revision Int @default(1)
+  grants KnowledgeFolderGrant[]
+  id          String   @id @default(uuid())
+  name        String   @unique
+  createdById String
+  createdAt   DateTime @default(now())
+  createdBy   User     @relation("KnowledgeFolderCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  documents   KnowledgeDocument[]
+  @@index([createdById])
+}
+
+model KnowledgeDocument {
+  publishedAt DateTime?
+  attachments KnowledgeAttachment[]
+  id          String   @id @default(uuid())
+  title       String
+  content     String
+  richContent Json?
+  versions    KnowledgeDocumentVersion[]
+  folderId    String?
+  createdById String
+  updatedById String
+  revision    Int      @default(1)
+  archivedAt  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  folder      KnowledgeFolder? @relation(fields: [folderId], references: [id], onDelete: Restrict)
+  createdBy   User @relation("KnowledgeDocumentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy   User @relation("KnowledgeDocumentEditor", fields: [updatedById], references: [id], onDelete: Restrict)
+  @@index([archivedAt, updatedAt, id])
+  @@index([archivedAt, publishedAt, updatedAt, id], map: "KnowledgeDocument_publication_idx")
+  @@index([folderId])
+  @@index([createdById])
+  @@index([updatedById])
+}
+
+// DKB3-DKB4 — immutable document snapshots, starting at the migration baseline.
+model KnowledgeDocumentVersion {
+  publishedAt DateTime?
+  documentId     String
+  revision       Int
+  title          String
+  content        String
+  richContent    Json?
+  folderId       String?
+  archivedAt     DateTime?
+  actorId        String
+  action         String
+  sourceRevision Int?
+  createdAt      DateTime @default(now())
+  document       KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  actor          User @relation("KnowledgeDocumentVersionActor", fields: [actorId], references: [id], onDelete: Restrict)
+  @@id([documentId, revision])
+  @@index([actorId])
+}
+
+// DKB5-DKB6: bounded private attachments and explicit per-folder user grants.
+model KnowledgeFolderGrant {
+  folderId String
+  userId String
+  canWrite Boolean @default(false)
+  folder KnowledgeFolder @relation(fields: [folderId], references: [id], onDelete: Restrict)
+  user User @relation("KnowledgeFolderGrantUser", fields: [userId], references: [id], onDelete: Restrict)
+  @@id([folderId, userId])
+  @@index([userId])
+}
+
+model KnowledgeAttachment {
+  id String @id @default(uuid())
+  documentId String
+  fileName String
+  mimeType String
+  fileSize Int
+  bytes Bytes
+  uploadedById String
+  createdAt DateTime @default(now())
+  archivedAt DateTime?
+  revision Int @default(1)
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  uploadedBy User @relation("KnowledgeAttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  @@index([documentId, createdAt])
+  @@index([uploadedById])
 }
