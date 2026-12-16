@@ -5,3 +5,16 @@ dist
 .wwebjs_auth/
 .wwebjs_cache/
 whatsapp-sessions/
+
+
+cat >> .gitignore <<'EOF'
+
+# Security and local credentials
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+EOF
