@@ -13,6 +13,7 @@ import { initializeRecurringTasksCron } from "./cron/recurring-tasks.cron";
 import { initializeTaskAutomationCron } from "./cron/task-automation.cron";
 import { errorMiddleware } from "./middleware/error.middleware";
 import { globalLimiter } from "./middleware/rateLimiter.middleware";
+import { knowledgeRouter } from "./modules/knowledge/knowledge.route";
 import { ActivityRouter } from "./modules/activity/activity.router";
 import { AuthRouter } from "./modules/auth/auth.router";
 import { ClientPortalRouter } from "./modules/client-portal/client-portal.router";
@@ -165,6 +166,7 @@ export default class App {
     this.app.get("/", (_, res) => {
       res.send("Welcome");
     });
+    this.app.use("/knowledge", knowledgeRouter());
     this.app.use("/rbac", rbacRouter.getRouter());
     this.app.use("/auth", authRouter.getRouter());
     this.app.use("/leads", leadRouter.getRouter());
