@@ -1,0 +1,22 @@
+cat > .dockerignore <<'EOF'
+.git
+**/.git
+.env
+.env.*
+**/.env
+**/.env.*
+node_modules
+**/node_modules
+dist
+coverage
+.DS_Store
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+.wwebjs_auth
+.wwebjs_cache
+whatsapp-sessions
+EOF

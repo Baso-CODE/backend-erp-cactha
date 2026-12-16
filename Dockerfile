@@ -1,4 +1,4 @@
-FROM oven/bun:latest
+FROM oven/bun:1.4.5
 
 WORKDIR /app
 
@@ -17,10 +17,24 @@ RUN bun install --frozen-lockfile
 
 COPY . .
 
-RUN DATABASE_URL="mysql://dummy:dummy@localhost:3306/dummy" \
+RUN DATABASE_URL="postgresql://dummy:dummy@localhost:5432/dummy" \
     bunx prisma generate
 
+RUN groupadd --system catha \
+    && useradd --system \
+        --gid catha \
+        --create-home \
+        --home-dir /home/catha \
+        --shell /usr/sbin/nologin \
+        catha
+
+RUN test ! -e /app/.env \
+    && test ! -e /app/.git
+
 ENV NODE_ENV=production
+ENV HOME=/home/catha
+
+USER catha
 
 EXPOSE 8000
 
