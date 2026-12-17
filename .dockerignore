@@ -1,4 +1,3 @@
-cat > .dockerignore <<'EOF'
 .git
 **/.git
 .env
@@ -19,4 +18,14 @@ coverage
 .wwebjs_auth
 .wwebjs_cache
 whatsapp-sessions
-EOF
+# Also exclude nested local credentials and generated files.
+**/.DS_Store
+**/*.log
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/.npmrc
+**/.wwebjs_auth
+**/.wwebjs_cache
+**/whatsapp-sessions

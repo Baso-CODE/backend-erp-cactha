@@ -76,6 +76,12 @@ export default class App {
 
     this.app.use(helmet());
 
+    // Docker HTTP liveness: no database calls, auth, or rate limiting.
+    this.app.get("/healthz", (_, res) => {
+      res.set("Cache-Control", "no-store");
+      res.status(200).json({ status: "ok" });
+    });
+
     this.app.use(
       cors({
         origin: env()

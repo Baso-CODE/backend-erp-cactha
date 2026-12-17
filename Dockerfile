@@ -15,7 +15,9 @@ COPY package.json bun.lock ./
 
 RUN bun install --frozen-lockfile
 
-COPY . .
+# Cache Prisma generation independently of application-only changes.
+COPY prisma.config.ts ./
+COPY prisma/schema.prisma ./prisma/schema.prisma
 
 RUN DATABASE_URL="postgresql://dummy:dummy@localhost:5432/dummy" \
     bunx prisma generate
@@ -28,6 +30,9 @@ RUN groupadd --system catha \
         --shell /usr/sbin/nologin \
         catha
 
+# Copy application source last to preserve dependency and Prisma layers.
+COPY . .
+
 RUN test ! -e /app/.env \
     && test ! -e /app/.git
 
@@ -37,5 +42,8 @@ ENV HOME=/home/catha
 USER catha
 
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD ["bun", "scripts/healthcheck.mjs"]
 
 CMD ["bun", "src/index.ts"]
