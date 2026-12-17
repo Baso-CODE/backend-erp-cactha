@@ -1,0 +1,79 @@
+name: Catha Backend CI
+
+"on":
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Backend Quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      HUSKY: "0"
+      # Syntactically valid placeholder only. No production credentials or DB service.
+      DATABASE_URL: "postgresql://dummy:dummy@127.0.0.1:5432/dummy"
+    steps:
+      - name: Checkout PR merge result
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect database-related changes
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" ]]; then
+            echo "Manual CI run: no PR comparison available." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- prisma/schema.prisma prisma.config.ts prisma/migrations ':(glob)**/*.sql'; then
+            echo "No Prisma schema/config or SQL file changes detected by path comparison." >> "$GITHUB_STEP_SUMMARY"
+          else
+            rc=$?
+            if [[ "$rc" -ne 1 ]]; then exit "$rc"; fi
+            echo "::warning::Database-related files changed. Verify the approved SQL migration and backup before merging. CI does not execute migrations."
+            printf '%s\n' '### Database migration review required' 'Prisma schema/config or SQL files changed. Review compatibility, backup, apply and verify the approved production migration before merging when required. This check is informational; it does not verify or mutate production.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Setup Bun (matches Dockerfile)
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Validate Prisma schema
+        run: bunx --no-install prisma validate
+
+      - name: Generate Prisma Client
+        run: bunx --no-install prisma generate
+
+      - name: TypeScript check
+        run: bunx --no-install tsc --noEmit
+
+      - name: Validate healthcheck script syntax
+        run: node --check scripts/healthcheck.mjs
+
+      - name: Quality summary
+        run: echo "Backend dependency, Prisma, TypeScript and probe syntax checks passed. No database migration or deployment executed." >> "$GITHUB_STEP_SUMMARY"
