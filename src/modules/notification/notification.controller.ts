@@ -18,6 +18,7 @@ export class NotificationController {
       const query = (req as any).validatedQuery as QueryNotificationDTO;
 
       const result = await this.notificationService.getAll(recipientId, query);
+      res.setHeader("Cache-Control", "private, no-store");
 
       res.status(200).json({
         success: true,

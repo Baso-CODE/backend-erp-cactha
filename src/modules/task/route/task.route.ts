@@ -85,6 +85,12 @@ export class TaskRoute {
       this.taskController.getClientOptions,
     );
 
+    this.router.patch(
+      "/:id/notification-read",
+      requirePermissions("task.read"),
+      this.taskController.markNotificationSnapshotRead,
+    );
+
     this.router.get(
       "/:id",
       requirePermissions("task.read"),
