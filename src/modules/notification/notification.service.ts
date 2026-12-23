@@ -3,6 +3,7 @@ import { injectable } from "tsyringe";
 import { ApiError } from "../../utils/api-error";
 import { PrismaService } from "../prisma/prisma.service";
 import { QueryNotificationDTO } from "./dto/query-notification.dto";
+import { taskDeadlineReminderWhere, taskUnreadRevision, withTaskNotificationLink } from "./task-notification-read";
 
 interface CreateNotificationInput {
   recipientId: string;
@@ -48,36 +49,25 @@ export class NotificationService {
       }),
     };
 
-    const [data, total, unreadCount] = await this.prisma.$transaction([
-      this.prisma.notification.findMany({
-        where,
-        orderBy: {
-          createdAt: "desc",
+    return this.prisma.$transaction(async tx => {
+      const data = await tx.notification.findMany({
+        where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip, take: limit,
+      });
+      const total = await tx.notification.count({ where });
+      const unreadCount = await tx.notification.count({
+        where: { recipientId, isRead: false },
+      });
+      const revision = await taskUnreadRevision(tx, recipientId);
+      return {
+        data: data.map(withTaskNotificationLink),
+        meta: {
+          total, page, limit,
+          totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+          unreadCount,
+          taskUnreadRevision: revision,
         },
-        skip,
-        take: limit,
-      }),
-      this.prisma.notification.count({
-        where,
-      }),
-      this.prisma.notification.count({
-        where: {
-          recipientId,
-          isRead: false,
-        },
-      }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
-        unreadCount,
-      },
-    };
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 10000, maxWait: 5000 });
   }
 
   async markAsRead(id: string, recipientId: string) {
@@ -96,15 +86,16 @@ export class NotificationService {
       return notification;
     }
 
-    return this.prisma.notification.update({
-      where: {
-        id,
-      },
-      data: {
-        isRead: true,
-        readAt: new Date(),
-      },
+    await this.prisma.notification.updateMany({
+      where: { id, recipientId, isRead: false },
+      data: { isRead: true, readAt: new Date() },
     });
+
+    const updated = await this.prisma.notification.findFirst({
+      where: { id, recipientId },
+    });
+    if (!updated) throw new ApiError("Notification tidak ditemukan", 404);
+    return updated;
   }
 
   async markAllAsRead(recipientId: string) {
@@ -158,13 +149,7 @@ export class NotificationService {
       if (!task.assigneeId || !task.dueDate) continue;
 
       const existing = await this.prisma.notification.findFirst({
-        where: {
-          recipientId: task.assigneeId,
-          type: "TASK_DUE_SOON",
-          entity: "Task",
-          entityId: task.id,
-          isRead: false,
-        },
+        where: taskDeadlineReminderWhere(task.assigneeId, task.id, task.dueDate),
         select: {
           id: true,
         },

@@ -37,6 +37,7 @@ export class TaskController {
       const actorId = (req as any).user.id;
 
       const data = await this.taskService.getOverview(actorId);
+      res.setHeader("Cache-Control", "private, no-store");
 
       return res.status(200).json({
         success: true,
@@ -107,6 +108,7 @@ export class TaskController {
       const query = (req as any).validatedQuery as QueryTaskDTO;
 
       const result = await this.taskService.getAll(actorId, query);
+      res.setHeader("Cache-Control", "private, no-store");
 
       return res.status(200).json({
         success: true,
@@ -124,12 +126,25 @@ export class TaskController {
       const id = getStringParam(req.params.id);
 
       const data = await this.taskService.getById(id, actorId);
+      res.setHeader("Cache-Control", "private, no-store");
 
       return res.status(200).json({
         success: true,
         message: "Detail task berhasil diambil",
         data,
       });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  markNotificationSnapshotRead = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const actorId = (req as any).user.id;
+      const id = getStringParam(req.params.id);
+      const data = await this.taskService.markNotificationSnapshotRead(id, actorId, req.body);
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.status(200).json({ success: true, data });
     } catch (error) {
       next(error);
     }

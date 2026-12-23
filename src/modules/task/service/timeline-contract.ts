@@ -19,14 +19,16 @@ export function dateRange(from:unknown,to:unknown){
 function optionalId(raw:unknown){if(raw===undefined||raw==='')return undefined;if(typeof raw!=='string'||!UUID.test(raw))return invalid('ID tidak valid.');return raw.toLowerCase();}
 export function parseTimelineQuery(raw:unknown){
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return invalid('Query tidak valid.');
- const q=raw as Record<string,unknown>;const keys=['from','to','projectId','cursor','status','search','mode','priority','assigneeId','clientId'];if(Object.keys(q).some(k=>!keys.includes(k)))return invalid('Parameter tidak didukung.');
+ const q=raw as Record<string,unknown>;const keys=['from','to','projectId','cursor','status','search','mode','priority','assigneeId','clientId','unreadOnly'];if(Object.keys(q).some(k=>!keys.includes(k)))return invalid('Parameter tidak didukung.');
  const range=dateRange(q.from,q.to);const projectId=optionalId(q.projectId),cursor=optionalId(q.cursor);
  const assigneeId=optionalId(q.assigneeId),clientId=optionalId(q.clientId);
  const priority=q.priority===undefined||q.priority==='ALL'?undefined:PRIORITIES.find(s=>s===q.priority);if(q.priority!==undefined&&q.priority!=='ALL'&&!priority)return invalid('Priority tidak valid.');
  const status=q.status===undefined||q.status==='ALL'?undefined:STATUSES.find(s=>s===q.status);if(q.status!==undefined&&q.status!=='ALL'&&!status)return invalid('Status tidak valid.');
  if(q.search!==undefined&&(typeof q.search!=='string'||q.search.length>200||/[\u0000-\u001f\u007f]/.test(q.search)))return invalid('Pencarian tidak valid.');
+ if(q.unreadOnly!==undefined&&q.unreadOnly!=='true')return invalid('Filter unread tidak valid.');
+ const unreadOnly=q.unreadOnly==='true'?true:undefined;
  const mode=q.mode===undefined?'scheduled':q.mode;if(mode!=='scheduled'&&mode!=='unscheduled')return invalid('Mode timeline tidak valid.');
- return {...range,projectId,cursor,status,priority,assigneeId,clientId,search:typeof q.search==='string'?q.search.trim():'',mode};
+ return {...range,projectId,cursor,status,priority,assigneeId,clientId,...(unreadOnly?{unreadOnly}:{}),search:typeof q.search==='string'?q.search.trim():'',mode};
 }
 export function jakartaDay(value:Date|string):string{
  const d=value instanceof Date?value:new Date(value);if(!Number.isFinite(d.getTime()))return invalid('Timestamp tidak valid.');return new Date(d.getTime()+7*3600000).toISOString().slice(0,10);

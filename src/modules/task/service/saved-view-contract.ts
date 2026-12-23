@@ -6,8 +6,8 @@ export type ViewVisibility = "PERSONAL" | "SHARED";
 export type ColumnSnapshot = { order:string[]; hidden:string[]; widths:Record<string,number> };
 export type SavedViewConfig = { params:Record<string,string>; columns:{builtin:ColumnSnapshot;custom:ColumnSnapshot} };
 const BUILTIN=["title","status","priority","project","assignee","startDate","dueDate","createdAt","updatedAt","subtasks","comments","attachments"];
-const PARAMS=["view","q","status","priority","projectId","clientId","assigneeId","sortBy","sortOrder","customFilters","customSortId","customSortOrder",...TIMELINE_KEYS];
-const ENUMS:Record<string,readonly string[]>={view:["table","board","list","calendar","timeline"],status:["ALL","TODO","IN_PROGRESS","REVIEW","BLOCKED","COMPLETED"],priority:["ALL","LOW","MEDIUM","HIGH"],sortBy:["createdAt","dueDate","position"],sortOrder:["asc","desc"],customSortOrder:["asc","desc"]};
+const PARAMS=["view","q","status","priority","unreadOnly","projectId","clientId","assigneeId","sortBy","sortOrder","customFilters","customSortId","customSortOrder",...TIMELINE_KEYS];
+const ENUMS:Record<string,readonly string[]>={view:["table","board","list","calendar","timeline"],status:["ALL","TODO","IN_PROGRESS","REVIEW","BLOCKED","COMPLETED"],priority:["ALL","LOW","MEDIUM","HIGH"],sortBy:["createdAt","dueDate","position"],sortOrder:["asc","desc"],customSortOrder:["asc","desc"],unreadOnly:["true"]};
 function requireKeys(value:Record<string,unknown>,allowed:readonly string[]){if(Object.keys(value).some(k=>!allowed.includes(k)))throw Error("Properti konfigurasi tidak dikenal.");}
 function columns(raw:unknown,allowed:string[]):ColumnSnapshot{
  const v=object(raw);requireKeys(v,["order","hidden","widths"]);

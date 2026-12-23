@@ -13,6 +13,17 @@ import { AccessScopeService } from "../../../helpers/access-scope.service";
 import { getDashboardDateRange } from "../../../helpers/dashboard-date.helper";
 import { ApiError } from "../../../utils/api-error";
 import { NotificationService } from "../../notification/notification.service";
+import {
+  attachTaskUnreadCounts,
+  getTaskNotificationSnapshot,
+  markTaskNotificationSnapshotRead,
+  parseTaskReadSnapshot,
+  taskUnreadCounts,
+  taskUnreadOnlyWhere,
+  TaskUnreadLimitError,
+  validTaskNoticeId,
+  withTaskUnreadCount,
+} from "../../notification/task-notification-read";
 import { PrismaService } from "../../prisma/prisma.service";
 import { UserEligibilityService } from "../../rbac/user-eligibility.service";
 import { CreateTaskDTO } from "../dto/create-task.dto";
@@ -707,6 +718,9 @@ export class TaskService {
     const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
 
     const openCount = total - counts.COMPLETED;
+    const unread = await taskUnreadCounts(
+      this.prisma, actorId, [...recentTasks, ...upcomingTasks, ...myTasks].map(task => task.id),
+    );
 
     return {
       timezone,
@@ -724,9 +738,9 @@ export class TaskService {
       },
 
       counts,
-      recentTasks,
-      upcomingTasks,
-      myTasks,
+      recentTasks: recentTasks.map(task => withTaskUnreadCount(task, unread)),
+      upcomingTasks: upcomingTasks.map(task => withTaskUnreadCount(task, unread)),
+      myTasks: myTasks.map(task => withTaskUnreadCount(task, unread)),
 
       period: {
         todayStart,
@@ -787,7 +801,7 @@ export class TaskService {
 
     const accessWhere = await this.buildAccessWhere(actorId, "task.read");
 
-    const where: Prisma.TaskWhereInput = {
+    const baseWhere: Prisma.TaskWhereInput = {
       AND: [accessWhere, ...(clientId ? [taskClientFilter(clientId, await this.getTaskClientReadWhere(actorId))] : [])],
 
       ...(projectId && {
@@ -857,8 +871,17 @@ export class TaskService {
     let calendarSummary: boolean;
     try { calendarUnscheduled = validateCalendarQueueQuery(query.calendarMonth, query.calendarUnscheduled); calendarSummary = validateCalendarSummaryQuery(query.calendarMonth, query.calendarUnscheduled, query.calendarSummary); }
     catch (error) { throw new ApiError(error instanceof Error ? error.message : "Filter kalender tidak valid.", 400); }
-    if (query.includeCustomFields === "true" || query.customFilters || query.customSortId || query.calendarMonth !== undefined || calendarUnscheduled) {
-      return this.prisma.$transaction(async tx => {
+    if (query.unreadOnly !== undefined && query.unreadOnly !== "true") throw new ApiError("Filter unread tidak valid.", 400);
+    const unreadOnly = query.unreadOnly === "true";
+    return this.prisma.$transaction(async tx => {
+      let where = baseWhere;
+      if (unreadOnly) {
+        let unreadFilter: Prisma.TaskWhereInput;
+        try { unreadFilter = await taskUnreadOnlyWhere(tx, actorId); }
+        catch (error) { if (error instanceof TaskUnreadLimitError) throw new ApiError(error.message, 422); throw error; }
+        where = { AND: [baseWhere, unreadFilter] };
+      }
+      if (query.includeCustomFields === "true" || query.customFilters || query.customSortId || query.calendarMonth !== undefined || calendarUnscheduled) {
         const fields = await tx.taskCustomField.findMany({ where: { archivedAt: null } });
         let filteredWhere = where;
         if (query.calendarMonth !== undefined) {
@@ -893,34 +916,32 @@ export class TaskService {
           const unscheduled=await tx.task.count({where:queuePlan.where});
           summary=calendarStatusSummary(statusRows,total,unscheduled);
         }
-        return { data: await attachDependencySummaries(tx, actorId, data), meta: { total, page, limit, totalPages: total === 0 ? 0 : Math.ceil(total / limit), ...(summary?{calendarSummary:summary}:{}) } };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    }
+        const annotated = await attachDependencySummaries(tx, actorId, data);
+        return { data: await attachTaskUnreadCounts(tx, actorId, annotated), meta: { total, page, limit, unreadOnly, totalPages: total === 0 ? 0 : Math.ceil(total / limit), ...(summary?{calendarSummary:summary}:{}) } };
+      }
 
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.task.findMany({
+      const data = await tx.task.findMany({
         where,
         include: taskInclude,
         omit: { briefDocument: true },
         orderBy,
         skip,
         take: limit,
-      }),
-
-      this.prisma.task.count({
-        where,
-      }),
-    ]);
-
-    return {
-      data: await attachDependencySummaries(this.prisma, actorId, data),
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
-      },
-    };
+      });
+      const total = await tx.task.count({ where });
+      return {
+        data: await attachTaskUnreadCounts(
+          tx, actorId, await attachDependencySummaries(tx, actorId, data),
+        ),
+        meta: {
+          total,
+          page,
+          limit,
+          unreadOnly,
+          totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+        },
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 10000, maxWait: 5000 });
   }
 
   private async canManageCustomFields(actorId: string) {
@@ -972,17 +993,17 @@ export class TaskService {
   async getById(id: string, actorId: string) {
     const accessWhere = await this.buildAccessWhere(actorId, "task.read");
 
-    const task = await this.prisma.task.findFirst({
-      where: {
-        id,
-        ...accessWhere,
-      },
-      include: taskDetailInclude,
-    });
-
-    if (!task) {
-      throw new ApiError("Task tidak ditemukan atau tidak dapat diakses", 404);
-    }
+    const { task, readState } = await this.prisma.$transaction(async tx => {
+      const task = await tx.task.findFirst({
+        where: { id, ...accessWhere },
+        include: taskDetailInclude,
+      });
+      if (!task) {
+        throw new ApiError("Task tidak ditemukan atau tidak dapat diakses", 404);
+      }
+      const readState = await getTaskNotificationSnapshot(tx, actorId, task.id);
+      return { task, readState };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 10000, maxWait: 5000 });
 
     let canEditBrief = false;
     try {
@@ -1004,7 +1025,29 @@ export class TaskService {
     }
     const comments = await withCommentCapabilities(task.comments, actorId, this.accessScopeService);
     const recurringSchedule = task.recurringOccurrence ? await recurringProvenance(this.prisma, actorId, task.id) : null;
-    return { ...task, comments, canEditBrief, canCreateComments, supportsCommentMentions: true, recurringSchedule };
+    return { ...task, comments, canEditBrief, canCreateComments, supportsCommentMentions: true, recurringSchedule, ...readState };
+  }
+
+  async markNotificationSnapshotRead(id: string, actorId: string, body: unknown) {
+    if (!validTaskNoticeId(id)) throw new ApiError("Task ID tidak valid.", 400);
+    let notificationIds: string[];
+    try {
+      notificationIds = parseTaskReadSnapshot(body);
+    } catch (error) {
+      throw new ApiError(error instanceof Error ? error.message : "Snapshot notification tidak valid.", 400);
+    }
+
+    // Re-evaluate the live internal task-read scope in the same transaction as
+    // the update. No mutation of the task itself or of other recipients.
+    return this.prisma.$transaction(async tx => {
+      const scope = await timelineReadScope(tx, actorId, "task.read");
+      const allowed = await tx.task.findFirst({
+        where: { AND: [{ id }, scope] },
+        select: { id: true },
+      });
+      if (!allowed) throw new ApiError("Task tidak ditemukan atau tidak dapat diakses", 404);
+      return markTaskNotificationSnapshotRead(tx, actorId, id, notificationIds);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 10000, maxWait: 5000 });
   }
 
   async create(actorId: string, dto: CreateTaskDTO) {
