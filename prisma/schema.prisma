@@ -1915,7 +1915,7 @@ model ProjectAutomationSetting {
 model InternalAccountInvitation {
   id             String   @id @default(uuid())
   email          String   @unique
-  name           String
+  name           String?
   roleIds        String[]
   invitedById    String
   status         String
