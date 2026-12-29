@@ -33,8 +33,11 @@ export function parseBulk(input:unknown):{rows:BulkRow[];issues:BulkIssue[];coun
  return {rows,issues,count:raw.length};
 }
 const blocked=new Set(["OWNER","ADMIN","CLIENT"]);
+// Team directory read is an existing operational permission (e.g. PROJECT_MANAGER).
+// Keep the admin namespace fail-closed for every other permission.
+const allowedAdministrativeReads=new Set(["admin.team.read"]);
 export function assertBulkRoles(roles:ManagedRole[]) {
- if(roles.some(r=>!r.isActive||blocked.has(r.code)||r.permissions.some(g=>g.permission.code.startsWith("admin."))))throw new ApiError("Role administratif atau CLIENT tidak tersedia melalui bulk.",403);
+ if(roles.some(r=>!r.isActive||blocked.has(r.code)||r.permissions.some(g=>g.permission.code.startsWith("admin.")&&!allowedAdministrativeReads.has(g.permission.code))))throw new ApiError("Role administratif atau CLIENT tidak tersedia melalui bulk.",403);
 }
 // Process-local guard: bounded and deliberately no parallel SMTP batches.
 const WINDOW_MS=15*60*1000, MAX_ROWS=20, MAX_ACTORS=1000;
