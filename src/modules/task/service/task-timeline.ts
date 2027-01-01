@@ -1,3 +1,4 @@
+import { taskAssignedTo, taskAssignmentWithUserSelect } from './task-assignment-scope';
 import {AccessScope,Prisma} from '@prisma/client';
 import type {PrismaService} from '../../prisma/prisma.service';
 import {ApiError} from '../../../utils/api-error';
@@ -12,10 +13,10 @@ export async function timelineReadScope(tx:Prisma.TransactionClient,actorId:stri
  const roles=await tx.userRole.findMany({where:{userId:actorId,role:{isActive:true,permissions:{some:{permission:{code:permission}}}}},select:{role:{select:{permissions:{where:{permission:{code:permission}},select:{scope:true}}}}}});
  const scopes=roles.flatMap(r=>r.role.permissions.map(p=>p.scope));
  if(scopes.includes(AccessScope.ALL))return {};
- if(scopes.includes(AccessScope.TEAM)){const teams=await tx.teamMember.findMany({where:{userId:actorId,team:{isActive:true}},select:{team:{select:{members:{select:{userId:true}}}}}});return {assigneeId:{in:[...new Set(teams.flatMap(t=>t.team.members.map(m=>m.userId)))]}};}
+ if(scopes.includes(AccessScope.TEAM)){const teams=await tx.teamMember.findMany({where:{userId:actorId,team:{isActive:true}},select:{team:{select:{members:{select:{userId:true}}}}}});return taskAssignedTo(teams.flatMap(t=>t.team.members.map(m=>m.userId)));}
  if(scopes.includes(AccessScope.PROJECT))return {project:{projectManagerId:actorId}};
  if(scopes.includes(AccessScope.CLIENT)||!scopes.includes(AccessScope.OWN))throw new ApiError('Akses timeline tidak tersedia.',403);
- return {assigneeId:actorId};
+ return taskAssignedTo([actorId]);
 }
 export async function readTaskTimeline(db:PrismaService,actorId:string,raw:unknown){
  let q:ReturnType<typeof parseTimelineQuery>;try{q=parseTimelineQuery(raw);}catch(e){throw new ApiError(e instanceof Error?e.message:'Query timeline tidak valid.',400);}
@@ -35,8 +36,8 @@ export async function readTaskTimeline(db:PrismaService,actorId:string,raw:unkno
   const dates:Prisma.TaskWhereInput=q.mode==='unscheduled'?{startDate:null,dueDate:null}:{OR:[{startDate:range},{dueDate:range},{startDate:{lt:q.startAt},dueDate:{gte:q.endExclusive}}]};
   let unreadFilter:Prisma.TaskWhereInput|undefined;
   if(q.unreadOnly){try{unreadFilter=await taskUnreadOnlyWhere(tx,actorId);}catch(e){if(e instanceof TaskUnreadLimitError)throw new ApiError(e.message,422);throw e;}}
-  const where:Prisma.TaskWhereInput={AND:[scope,dates,...(unreadFilter?[unreadFilter]:[]),...(clientFilter?[clientFilter]:[]),...(q.assigneeId?[{assigneeId:q.assigneeId}]:[]),...(q.priority?[{priority:q.priority}]:[]),...(q.projectId?[{projectId:q.projectId}]:[]),...(q.status?[{status:q.status}]:[]),...(q.cursor?[{id:{gt:q.cursor}}]:[]),...(q.search?[{OR:[{title:{contains:q.search,mode:'insensitive' as const}},{taskCode:{contains:q.search,mode:'insensitive' as const}}]}]:[])]};
-  const found=await tx.task.findMany({where,select:{id:true,taskCode:true,title:true,status:true,priority:true,updatedAt:true,startDate:true,dueDate:true,projectId:true,project:{select:{id:true,name:true,projectCode:true}},assignee:{select:{id:true,name:true}}},orderBy:{id:'asc'},take:PAGE_SIZE+1});
+  const where:Prisma.TaskWhereInput={AND:[scope,dates,...(unreadFilter?[unreadFilter]:[]),...(clientFilter?[clientFilter]:[]),...(q.assigneeId?[taskAssignedTo([q.assigneeId])]:[]),...(q.priority?[{priority:q.priority}]:[]),...(q.projectId?[{projectId:q.projectId}]:[]),...(q.status?[{status:q.status}]:[]),...(q.cursor?[{id:{gt:q.cursor}}]:[]),...(q.search?[{OR:[{title:{contains:q.search,mode:'insensitive' as const}},{taskCode:{contains:q.search,mode:'insensitive' as const}}]}]:[])]};
+  const found=await tx.task.findMany({where,select:{id:true,taskCode:true,title:true,status:true,priority:true,updatedAt:true,startDate:true,dueDate:true,projectId:true,project:{select:{id:true,name:true,projectCode:true}},assignments:taskAssignmentWithUserSelect,assignee:{select:{id:true,name:true}}},orderBy:{id:'asc'},take:PAGE_SIZE+1});
   const hasMore=found.length>PAGE_SIZE,rows=found.slice(0,PAGE_SIZE),ids=rows.map(r=>r.id),projects=new Map(rows.map(r=>[r.id,r.projectId]));
   let writable:Prisma.TaskWhereInput|null=null;try{writable=await timelineReadScope(tx,actorId,"task.update");}catch(e){if(!(e instanceof ApiError)||e.status!==403)throw e;}
   const editable=new Set(writable&&ids.length?(await tx.task.findMany({where:{AND:[scope,writable,{id:{in:ids},status:{not:"COMPLETED"}}]},select:{id:true}})).map(t=>t.id):[]);

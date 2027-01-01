@@ -68,6 +68,7 @@ model User {
   auditLogs           AuditLog[]
   uploadedAttachments Attachment[]           @relation("UploadedAttachments")
   assignedTasks       Task[]                 @relation("TaskAssignee")
+  taskAssignments     TaskAssignment[]
   savedTaskViews      TaskSavedView[]
   authSessions        AuthSession[]
   taskComments        TaskComment[]          @relation("TaskCommentAuthor")
@@ -900,6 +901,7 @@ model TaskProofRevision {
 }
 
 model Task {
+  assignments TaskAssignment[]
   activeTimeTimers TaskTimeTimer[]
   timeEntries TaskTimeEntry[]
   proofRevisions TaskProofRevision[]
@@ -954,6 +956,18 @@ model Task {
   @@index([priority])
   @@index([dueDate])
   @@index([projectId, status, position])
+}
+
+// TR3B: canonical membership; Task.assigneeId is singleton legacy compatibility shadow.
+model TaskAssignment {
+  taskId    String
+  userId    String
+  createdAt DateTime @default(now())
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@id([taskId, userId])
+  @@index([userId, taskId])
 }
 
 model TaskChecklist {

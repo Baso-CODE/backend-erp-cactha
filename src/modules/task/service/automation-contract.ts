@@ -1,3 +1,4 @@
+import {normalizeAssigneeIds,sameAssigneeSet,singleAssigneeShadow} from "./task-assignment-write-contract";
 // TA1/TA2: pure contract; no database, clock, network or task mutations.
 export const STATUSES = [
   "TODO",
@@ -51,6 +52,7 @@ export type Snapshot = {
   status: Status;
   priority: Priority;
   assigneeId: string | null;
+  assigneeIds?: string[];
   custom: Record<string, Scalar>;
 };
 export type Event = {
@@ -206,16 +208,22 @@ export function normalizeRule(v: unknown): Rule {
     actions,
   };
 }
+export function snapshotAssigneeIds(s:Snapshot){return s.assigneeIds??(s.assigneeId?[s.assigneeId]:[]);}
+export function sameSnapshotAssignees(a:Snapshot,b:Snapshot){return sameAssigneeSet(snapshotAssigneeIds(a),snapshotAssigneeIds(b));}
 function snapshot(v: unknown): Snapshot {
-  const o = obj(v, ["status", "priority", "assigneeId", "custom"]);
+  const o = obj(v, ["status", "priority", "assigneeId", "assigneeIds", "custom"]);
   if (!o.custom || typeof o.custom !== "object" || Array.isArray(o.custom))
     return fail("Invalid custom fields");
+  const assigneeId=nullableId(o.assigneeId);
+  const assigneeIds=o.assigneeIds===undefined?(assigneeId?[assigneeId]:[]):normalizeAssigneeIds(o.assigneeIds);
+  if(singleAssigneeShadow(assigneeIds)!==assigneeId)return fail("Inconsistent assignment snapshot");
   const entries = Object.entries(o.custom);
   if (entries.length > 50) return fail("Too many custom fields");
   return {
     status: one(o.status, STATUSES),
     priority: one(o.priority, PRIORITIES),
-    assigneeId: nullableId(o.assigneeId),
+    assigneeId,
+    assigneeIds,
     custom: Object.fromEntries(entries.map(([k, v]) => [uuid(k), scalar(v)])),
   };
 }
@@ -247,7 +255,7 @@ export function normalizeEvent(v: unknown): Event {
   } else if (before === null) return fail("Previous snapshot required");
   if (kind === "STATUS_CHANGED" && before!.status === after.status)
     return fail("No status change");
-  if (kind === "ASSIGNEE_CHANGED" && before!.assigneeId === after.assigneeId)
+  if (kind === "ASSIGNEE_CHANGED" && sameSnapshotAssignees(before!,after))
     return fail("No assignee change");
   let fieldId: string | undefined;
   if (kind === "CUSTOM_FIELD_CHANGED") {

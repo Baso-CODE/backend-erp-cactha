@@ -1,3 +1,4 @@
+import { taskAssignedTo } from './task-assignment-scope';
 import { AccessScope, Prisma } from "@prisma/client";
 import { ApiError } from "../../../utils/api-error";
 import type { PrismaService } from "../../prisma/prisma.service";
@@ -16,11 +17,11 @@ async function access(tx:Prisma.TransactionClient,actorId:string,permission:stri
   if(scopes.includes(AccessScope.ALL))return {};
   if(scopes.includes(AccessScope.TEAM)){
     const teams=await tx.teamMember.findMany({where:{userId:actorId,team:{isActive:true}},select:{team:{select:{members:{select:{userId:true}}}}}});
-    return {assigneeId:{in:[...new Set(teams.flatMap(t=>t.team.members.map(m=>m.userId)))]}};
+    return taskAssignedTo(teams.flatMap(t=>t.team.members.map(m=>m.userId)));
   }
   if(scopes.includes(AccessScope.PROJECT))return {project:{projectManagerId:actorId}};
   if(scopes.includes(AccessScope.CLIENT)||!scopes.includes(AccessScope.OWN))throw new ApiError("Permission dependency tidak tersedia.",403);
-  return {assigneeId:actorId};
+  return taskAssignedTo([actorId]);
 }
 async function accessible(tx:Prisma.TransactionClient,id:string,where:Prisma.TaskWhereInput){
   const row=await tx.task.findFirst({where:{AND:[{id},where]},select:{id:true,projectId:true,status:true}});

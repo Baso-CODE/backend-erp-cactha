@@ -14,6 +14,9 @@ import {
 } from "class-validator";
 
 export class UpdateTaskDTO {
+  @Allow()
+  assigneeIds?: string[];
+
   // Raw fields validated in TaskService, including null and array elements.
   @Allow()
   brief?: string | null;

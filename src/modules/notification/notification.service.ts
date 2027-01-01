@@ -1,3 +1,5 @@
+import {canReadAssignedTask} from "../task/service/task-assignment-write";
+import { taskAssignmentSelect, assignmentIds } from "../task/service/task-assignment-scope";
 import { NotificationType, Prisma } from "@prisma/client";
 import { injectable } from "tsyringe";
 import { ApiError } from "../../utils/api-error";
@@ -122,9 +124,7 @@ export class NotificationService {
 
     const tasks = await this.prisma.task.findMany({
       where: {
-        assigneeId: {
-          not: null,
-        },
+        assignments: {some:{}},
         dueDate: {
           gt: now,
           lte: threshold,
@@ -138,7 +138,7 @@ export class NotificationService {
         taskCode: true,
         title: true,
         projectId: true,
-        assigneeId: true,
+        assignments: taskAssignmentSelect,
         dueDate: true,
       },
     });
@@ -146,35 +146,37 @@ export class NotificationService {
     let created = 0;
 
     for (const task of tasks) {
-      if (!task.assigneeId || !task.dueDate) continue;
-
-      const existing = await this.prisma.notification.findFirst({
-        where: taskDeadlineReminderWhere(task.assigneeId, task.id, task.dueDate),
-        select: {
-          id: true,
-        },
-      });
-
-      if (existing) continue;
-
-      await this.prisma.notification.create({
-        data: {
-          recipientId: task.assigneeId,
-          type: "TASK_DUE_SOON",
-          title: "Deadline task mendekat",
-          message: `${task.taskCode} - ${task.title} akan segera jatuh tempo`,
-          entity: "Task",
-          entityId: task.id,
-          actionUrl: "/internal/tasks",
-          metadata: {
-            taskCode: task.taskCode,
-            projectId: task.projectId,
-            dueDate: task.dueDate.toISOString(),
+      if (!task.dueDate) continue;
+      for(const recipientId of assignmentIds(task.assignments)){
+        if(!await this.prisma.taskAssignment.findUnique({where:{taskId_userId:{taskId:task.id,userId:recipientId}}})||!await canReadAssignedTask(this.prisma,recipientId,task.id))continue;
+        const existing = await this.prisma.notification.findFirst({
+          where: taskDeadlineReminderWhere(recipientId, task.id, task.dueDate),
+          select: {
+            id: true,
           },
-        },
-      });
+        });
 
-      created++;
+        if (existing) continue;
+
+        await this.prisma.notification.create({
+          data: {
+            recipientId,
+            type: "TASK_DUE_SOON",
+            title: "Deadline task mendekat",
+            message: `${task.taskCode} - ${task.title} akan segera jatuh tempo`,
+            entity: "Task",
+            entityId: task.id,
+            actionUrl: "/internal/tasks",
+            metadata: {
+              taskCode: task.taskCode,
+              projectId: task.projectId,
+              dueDate: task.dueDate.toISOString(),
+            },
+          },
+        });
+
+        created++;
+      }
     }
 
     return {

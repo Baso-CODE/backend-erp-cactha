@@ -1,3 +1,4 @@
+import { isTaskAssignee } from "./task-assignment-scope";
 export const MAX_VERSIONS=100;
 export const PAGE_SIZE=10;
 export type ProofStatus='PENDING'|'APPROVED'|'REVISION_REQUIRED'|'WITHDRAWN';
@@ -11,4 +12,4 @@ export function parseDecision(raw:unknown):{expectedVersion:number;decision:Proo
 export function parsePage(raw:unknown){const r=object(raw,['page']);if(r.page===undefined)return 1;if(typeof r.page!=='string'||!/^\d{1,2}$/.test(r.page))throw Error('Halaman tidak valid.');const p=Number(r.page);if(p<1||p>Math.ceil(MAX_VERSIONS/PAGE_SIZE))throw Error('Halaman tidak valid.');return p;}
 export type PriorProof={version:number;status:string;submittedById:string|null};
 export function nextVersion(prior:PriorProof|null,expected:number){if((prior?.version??0)!==expected)throw Error('Versi berubah. Muat ulang.');if(prior?.status==='PENDING')throw Error('Review sebelumnya masih pending.');if(expected>=MAX_VERSIONS)throw Error('Batas versi review tercapai.');return expected+1;}
-export function decisionAllowed(prior:PriorProof|null,expected:number,decision:ProofDecision,actor:string,assignee:string|null,canSubmit:boolean,canReview:boolean){if(!prior||prior.version!==expected||prior.status!=='PENDING')return false;if(decision==='WITHDRAWN')return canSubmit&&prior.submittedById===actor;return canReview&&prior.submittedById!==actor&&assignee!==actor;}
+export function decisionAllowed(prior:PriorProof|null,expected:number,decision:ProofDecision,actor:string,assignee:readonly string[]|string|null,canSubmit:boolean,canReview:boolean){if(!prior||prior.version!==expected||prior.status!=='PENDING')return false;if(decision==='WITHDRAWN')return canSubmit&&prior.submittedById===actor;return canReview&&prior.submittedById!==actor&&!isTaskAssignee(actor,assignee);}

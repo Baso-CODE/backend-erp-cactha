@@ -1,4 +1,8 @@
+import { taskAssignedTo, taskAssignmentSelect, taskAssignmentWithUserSelect, assignmentIds } from "./task-assignment-scope";
+import { resolveAssigneeInput, sameAssigneeSet, addedAssigneeIds } from "./task-assignment-write-contract";
+import { replaceTaskAssignments, assertNewAssigneesReachable, canReadAssignedTask } from "./task-assignment-write";
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
+import { parseTaskDuplicateRequest, duplicateBriefNode, duplicateCustomValue, matchesDuplicateAudit } from "./task-duplicate-contract";
 import { assertDependencyTransition } from "./dependency-status-guard";
 import { captureInitialBrief, captureBriefEdit } from "./brief-history";
 import { beginAutomationCapture, finishAutomationCapture, captureAutomationCreated } from "./automation-events";
@@ -47,6 +51,7 @@ import { calendarUnscheduledConstraint, validateCalendarQueueQuery } from "./cal
 import { activePublicationField, calendarStatusSummary, normalizePublicationOnCreate, validateCalendarSummaryQuery } from "./calendar-planning-contract";
 
 const taskInclude = {
+  assignments: taskAssignmentWithUserSelect,
   recurringOccurrence: { select: { scheduledFor: true } },
   project: {
     select: {
@@ -88,6 +93,7 @@ const taskInclude = {
 } satisfies Prisma.TaskInclude;
 
 const taskDetailInclude = {
+  assignments: taskAssignmentWithUserSelect,
   recurringOccurrence: { select: { scheduledFor: true } },
   project: {
     select: {
@@ -130,6 +136,7 @@ const taskDetailInclude = {
       position: true,
       startDate: true,
       dueDate: true,
+      assignments: taskAssignmentWithUserSelect,
       assignee: {
         select: {
           id: true,
@@ -219,11 +226,7 @@ export class TaskService {
         const teamMemberIds =
           await this.accessScopeService.getTeamMemberIds(actorId);
 
-        return {
-          assigneeId: {
-            in: teamMemberIds,
-          },
-        };
+        return taskAssignedTo(teamMemberIds);
       }
 
       case AccessScope.PROJECT:
@@ -234,9 +237,7 @@ export class TaskService {
         };
 
       case AccessScope.OWN:
-        return {
-          assigneeId: actorId,
-        };
+        return taskAssignedTo([actorId]);
 
       case AccessScope.CLIENT:
       default:
@@ -376,6 +377,10 @@ export class TaskService {
     return workflow;
   }
 
+  private requestedAssignees(dto:{assigneeIds?:unknown;assigneeId?:unknown},current:readonly string[]=[]){
+    try{return resolveAssigneeInput(dto,current);}
+    catch(e){throw new ApiError(e instanceof Error?e.message:"Assignee tidak valid.",400);}
+  }
   private async validateAssignee(assigneeId: string) {
     return this.userEligibilityService.validateUserEligibility(assigneeId, {
       permissions: ["task.read", "task.update"],
@@ -602,13 +607,12 @@ export class TaskService {
     const myTasksWhere: Prisma.TaskWhereInput = {
       AND: [
         openWhere,
-        {
-          assigneeId: actorId,
-        },
+        taskAssignedTo([actorId]),
       ],
     };
 
     const overviewSelect = {
+      assignments: taskAssignmentWithUserSelect,
       id: true,
       taskCode: true,
       title: true,
@@ -802,7 +806,7 @@ export class TaskService {
     const accessWhere = await this.buildAccessWhere(actorId, "task.read");
 
     const baseWhere: Prisma.TaskWhereInput = {
-      AND: [accessWhere, ...(clientId ? [taskClientFilter(clientId, await this.getTaskClientReadWhere(actorId))] : [])],
+      AND: [accessWhere, ...(assigneeId ? [taskAssignedTo([assigneeId])] : []), ...(clientId ? [taskClientFilter(clientId, await this.getTaskClientReadWhere(actorId))] : [])],
 
       ...(projectId && {
         projectId,
@@ -810,10 +814,6 @@ export class TaskService {
 
       ...(workflowInstanceId && {
         workflowInstanceId,
-      }),
-
-      ...(assigneeId && {
-        assigneeId,
       }),
 
       ...(parentTaskId && {
@@ -853,10 +853,8 @@ export class TaskService {
             },
           },
           {
-            assignee: {
-              name: {
-                contains: search,
-              },
+            assignments: {
+              some: {user:{name:{contains:search}}},
             },
           },
         ],
@@ -1050,6 +1048,107 @@ export class TaskService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 10000, maxWait: 5000 });
   }
 
+  async duplicate(actorId: string, sourceId: string, raw: unknown) {
+    let request: ReturnType<typeof parseTaskDuplicateRequest>;
+    try { request=parseTaskDuplicateRequest(raw); }
+    catch(error){throw new ApiError(error instanceof Error?error.message:"Request tidak valid.",400);}
+    if(request.requestId===sourceId)throw new ApiError("Request ID tidak valid.",400);
+    const visible=await this.getAccessibleTask(sourceId,actorId,"task.read");
+    const readScope=await this.buildAccessWhere(actorId,"task.read");
+    const updateScope=await this.buildAccessWhere(actorId,"task.update");
+    await this.assertProjectTaskScope(actorId,visible.project.projectManagerId,"task.create");
+    // Eligibility and permission lookups use the normal service connection, so
+    // perform them before opening the write transaction.
+    let checklistScope: Prisma.TaskWhereInput|null=null;
+    try { checklistScope=await this.buildAccessWhere(actorId,"task.checklist.create"); }
+    catch(error){if(!(error instanceof ApiError&&error.status===403))throw error;}
+    const copiedIds=assignmentIds(visible.assignments);
+    for(const userId of copiedIds)await this.validateAssignee(userId);
+    if(copiedIds.some(userId=>userId!==actorId))await this.assertProjectTaskScope(actorId,visible.project.projectManagerId,"task.assign");
+
+    return this.prisma.$transaction(async tx=>{
+      // Same lock ordering as template and custom-field writes.
+      await lockCustomFields(tx);
+      const project=await this.lockTaskProject(tx,visible.projectId);
+      if(project.projectManagerId!==visible.project.projectManagerId)throw new ApiError("Project telah berubah. Muat ulang.",409);
+      const source=await tx.task.findFirst({
+        where:{AND:[{id:sourceId,projectId:visible.projectId},readScope]},
+        include:{
+          assignments:taskAssignmentSelect,
+          checklists:{orderBy:[{position:"asc"},{id:"asc"}],take:501},
+          customFieldValues:{where:{field:{archivedAt:null}},include:{field:{select:{type:true}}},take:101},
+        },
+      });
+      if(!source)throw new ApiError("Task tidak ditemukan atau tidak dapat diakses",404);
+      // A retry with the same request ID returns the previously created task,
+      // never a second clone. Verify provenance and current access.
+      const existing=await tx.task.findUnique({where:{id:request.requestId},select:{id:true}});
+      const prior=await tx.auditLog.findFirst({where:{entity:"Task",entityId:request.requestId,action:"CREATE",userId:actorId},select:{details:true},orderBy:{createdAt:"desc"}});
+      if(existing||prior){
+        if(!existing||!matchesDuplicateAudit(prior?.details,sourceId,request))throw new ApiError("Request duplicate sudah digunakan.",409);
+        const result=await tx.task.findFirst({where:{AND:[{id:request.requestId,projectId:source.projectId},readScope,updateScope]},include:taskInclude});
+        if(!result)throw new ApiError("Duplicate sebelumnya tidak dapat diakses.",409);
+        return result;
+      }
+      assertTaskBriefVersion(request.expectedUpdatedAt,source.updatedAt);
+      if(!sameAssigneeSet(assignmentIds(source.assignments),copiedIds))throw new ApiError("Assignee telah berubah. Muat ulang.",409);
+      if(source.checklists.length>500||source.customFieldValues.length>100)throw new ApiError("Task melebihi batas duplicate (500 checklist / 100 properties).",400);
+      if(source.checklists.length&&!checklistScope)throw new ApiError("Akses membuat checklist tidak mencukupi.",403);
+      let brief=source.brief;
+      let document: ReturnType<typeof normalizeBriefDocument>["document"]=null;
+      try {
+        if(source.briefDocument!==null){
+          const original=normalizeBriefDocument(source.briefDocument).document;
+          if(original){
+            const copied=normalizeBriefDocument(duplicateBriefNode(original,request.omitBriefImages));
+            document=copied.document;
+            brief=copied.plain;
+          }else brief=null;
+        }
+      }catch(error){throw new ApiError(error instanceof Error?error.message:"Brief tidak valid.",400);}
+      const counter=await tx.counter.upsert({where:{key:"TASK"},update:{value:{increment:1}},create:{key:"TASK",value:1}});
+      let task=await tx.task.create({
+        data:{
+          id:request.requestId,
+          taskCode:`TASK-${String(counter.value).padStart(6,"0")}`,
+          title:request.title,
+          description:source.description,
+          brief:normalizeTaskBrief(brief),
+          ...(document?{briefDocument:document as unknown as Prisma.InputJsonValue}:{}),
+          referenceUrls:normalizeTaskReferences(source.referenceUrls),
+          projectId:source.projectId,assigneeId:null,
+          status:TaskStatus.TODO,priority:source.priority,
+          position:await this.getNextTaskPosition(tx,source.projectId,TaskStatus.TODO),
+          startDate:null,dueDate:null,workflowInstanceId:null,parentTaskId:null,
+        },include:taskInclude,
+      });
+      await replaceTaskAssignments(tx,task.id,copiedIds);
+      await assertNewAssigneesReachable(tx,task.id,copiedIds);
+      task=await tx.task.findUniqueOrThrow({where:{id:task.id},include:taskInclude});
+      for(const scope of [readScope,updateScope,...(source.checklists.length&&checklistScope?[checklistScope]:[])]){
+        if(!(await tx.task.findFirst({where:{AND:[{id:task.id},scope]},select:{id:true}})))throw new ApiError("Akses duplicate atau checklist tidak mencukupi.",403);
+      }
+      if(source.checklists.length)await tx.taskChecklist.createMany({data:source.checklists.map((item,index)=>({taskId:task.id,description:item.description,position:index+1,isCompleted:false}))});
+      if(source.customFieldValues.length)await writeCustomValues(tx,actorId,task,{
+        expectedUpdatedAt:task.updatedAt.toISOString(),
+        values:source.customFieldValues.map(v=>({fieldId:v.fieldId,value:duplicateCustomValue(v.field.type,v.value)})),
+      });
+      for(const recipientId of copiedIds)if(recipientId!==actorId&&await canReadAssignedTask(tx,recipientId,task.id))await this.notificationService.create({
+        recipientId,type:"TASK_ASSIGNED",title:"Task baru ditugaskan",
+        message:`Anda ditugaskan ke ${task.taskCode} - ${task.title}`,
+        entity:"Task",entityId:task.id,actionUrl:"/internal/tasks",
+        metadata:{taskCode:task.taskCode,projectId:task.projectId},
+      },tx);
+      await tx.auditLog.create({data:{userId:actorId,action:"CREATE",entity:"Task",entityId:task.id,details:{
+        type:"TASK_DUPLICATED",taskCode:task.taskCode,title:request.title,
+        projectId:task.projectId,assigneeIds:copiedIds,sourceTaskId:sourceId,
+        sourceVersion:request.expectedUpdatedAt,omitBriefImages:request.omitBriefImages,
+      }}});
+      await captureAutomationCreated(tx,task.id,actorId);
+      return tx.task.findUniqueOrThrow({where:{id:task.id},include:taskInclude});
+    },{timeout:20000});
+  }
+
   async create(actorId: string, dto: CreateTaskDTO) {
     const title = this.normalizeTaskTitle(dto.title);
     let selectedTemplate: ReturnType<typeof templateSelection>;
@@ -1086,17 +1185,9 @@ export class TaskService {
       );
     }
 
-    if (dto.assigneeId) {
-      await this.validateAssignee(dto.assigneeId);
-
-      if (dto.assigneeId !== actorId) {
-        await this.assertProjectTaskScope(
-          actorId,
-          project.projectManagerId,
-          "task.assign",
-        );
-      }
-    }
+    const requestedIds=this.requestedAssignees(dto)??[];
+    for(const userId of requestedIds)await this.validateAssignee(userId);
+    if(requestedIds.some(userId=>userId!==actorId))await this.assertProjectTaskScope(actorId,project.projectManagerId,"task.assign");
 
     if (dto.parentTaskId) {
       await this.validateParentTask(dto.parentTaskId, dto.projectId);
@@ -1137,7 +1228,7 @@ export class TaskService {
         dto.status ?? TaskStatus.TODO,
       );
 
-      const task = await tx.task.create({
+      let task = await tx.task.create({
         data: {
           taskCode,
           title,
@@ -1145,7 +1236,7 @@ export class TaskService {
           ...(template?{brief:normalizeBriefDocument(template.config.briefDocument).plain,referenceUrls:template.config.referenceUrls,...(template.config.briefDocument?{briefDocument:template.config.briefDocument as unknown as Prisma.InputJsonValue}:{})}:{}),
           projectId: dto.projectId,
           workflowInstanceId: dto.workflowInstanceId ?? null,
-          assigneeId: dto.assigneeId ?? null,
+          assigneeId: null,
           parentTaskId: dto.parentTaskId ?? null,
           priority: dto.priority ?? Priority.MEDIUM,
           status: dto.status ?? TaskStatus.TODO,
@@ -1156,6 +1247,9 @@ export class TaskService {
         include: taskInclude,
       });
 
+      await replaceTaskAssignments(tx,task.id,requestedIds);
+      await assertNewAssigneesReachable(tx,task.id,requestedIds);
+      task=await tx.task.findUniqueOrThrow({where:{id:task.id},include:taskInclude});
       if(publicationDate!==undefined&&publicationScopes){
         for(const scope of publicationScopes){
           if(!(await tx.task.findFirst({where:{AND:[{id:task.id},scope]},select:{id:true}})))throw new ApiError("Akses task atau update tidak mencukupi untuk menjadwalkan publikasi.",403);
@@ -1179,10 +1273,10 @@ export class TaskService {
         await tx.auditLog.create({data:{userId:actorId,action:"CREATE",entity:"Task",entityId:task.id,details:{type:"TASK_TEMPLATE_APPLIED",templateId:template.id,checklistCount:template.config.checklist.length,customFieldIds:template.config.customValues.map(v=>v.fieldId)}}});
       }
       if (template) await captureInitialBrief(tx, task, actorId, "TEMPLATE");
-      if (task.assigneeId && task.assigneeId !== actorId) {
+      for(const recipientId of requestedIds)if(recipientId!==actorId&&await canReadAssignedTask(tx,recipientId,task.id)){
         await this.notificationService.create(
           {
-            recipientId: task.assigneeId,
+            recipientId,
             type: "TASK_ASSIGNED",
             title: "Task baru ditugaskan",
             message: `Anda ditugaskan ke ${task.taskCode} - ${task.title}`,
@@ -1208,7 +1302,7 @@ export class TaskService {
             taskCode: task.taskCode,
             title: task.title,
             projectId: task.projectId,
-            assigneeId: task.assigneeId,
+            assigneeIds: requestedIds,
           },
         },
       });
@@ -1290,12 +1384,15 @@ export class TaskService {
       );
     }
 
-    if (dto.assigneeId !== undefined && dto.assigneeId !== task.assigneeId) {
-      await this.getAccessibleTask(id, actorId, "task.assign");
-
-      if (dto.assigneeId !== null) {
-        await this.validateAssignee(dto.assigneeId);
-      }
+    const beforeIds=assignmentIds(task.assignments);
+    const requestedIds=this.requestedAssignees(dto,beforeIds);
+    if(dto.assigneeIds!==undefined)assertTaskBriefVersion(dto.expectedUpdatedAt,task.updatedAt);
+    const membershipChanged=requestedIds!==undefined&&!sameAssigneeSet(beforeIds,requestedIds);
+    const addedIds=membershipChanged?addedAssigneeIds(beforeIds,requestedIds!):[];
+    if(membershipChanged){
+      await this.getAccessibleTask(id,actorId,"task.read");
+      await this.getAccessibleTask(id,actorId,"task.assign");
+      for(const userId of addedIds)await this.validateAssignee(userId);
     }
 
     if (dto.parentTaskId !== undefined && dto.parentTaskId !== null) {
@@ -1311,11 +1408,14 @@ export class TaskService {
       await this.lockTaskProject(tx, task.projectId);
 
       await this.assertTaskUnchanged(tx, task);
+      if(membershipChanged){
+        for(const permission of ["task.read","task.update","task.assign"])if(!await canReadAssignedTask(tx,actorId,id,permission))throw new ApiError("Akses assignment telah berubah.",403);
+      }
       if (allocationOnly) {
         await requireGlobalAllocation(tx, actorId);
         if (task.status === "COMPLETED") throw new ApiError("Task selesai tidak dapat dialokasikan.", 409);
         await assertAllocationTarget(tx, dto.assigneeId!);
-        if (task.assigneeId === dto.assigneeId) return task;
+        if (!membershipChanged) return task;
       }
       if (timelineOnly) {
         const read = await timelineReadScope(tx, actorId, "task.read");
@@ -1348,12 +1448,12 @@ export class TaskService {
           )
         : task.position;
 
-      const updated = await tx.task.update({
+      let updated = await tx.task.update({
         where: {
           id,
         },
         data: {
-          ...((timelineOnly || allocationOnly) && { updatedAt: new Date(Math.max(Date.now(), task.updatedAt.getTime() + 1)) }),
+          ...((timelineOnly || allocationOnly || membershipChanged) && { updatedAt: new Date(Math.max(Date.now(), task.updatedAt.getTime() + 1)) }),
           ...(normalizedTitle !== undefined && {
             title: normalizedTitle,
           }),
@@ -1365,9 +1465,6 @@ export class TaskService {
           ...(referenceUrls !== undefined && { referenceUrls }),
           ...(dto.workflowInstanceId !== undefined && {
             workflowInstanceId: dto.workflowInstanceId,
-          }),
-          ...(dto.assigneeId !== undefined && {
-            assigneeId: dto.assigneeId,
           }),
           ...(dto.parentTaskId !== undefined && {
             parentTaskId: dto.parentTaskId,
@@ -1391,6 +1488,12 @@ export class TaskService {
         include: taskInclude,
       });
 
+      if(membershipChanged){
+        // Project lock/version check above serializes every canonical change with proof/automation.
+        await replaceTaskAssignments(tx,id,requestedIds!);
+        await assertNewAssigneesReachable(tx,id,addedIds);
+        updated=await tx.task.findUniqueOrThrow({where:{id},include:taskInclude});
+      }
       if (changesBrief) await captureBriefEdit(tx, task, updated, actorId);
 
       await tx.auditLog.create({
@@ -1410,8 +1513,8 @@ export class TaskService {
               title: task.title,
               description: task.description,
               workflowInstanceId: task.workflowInstanceId,
-              assigneeId: task.assigneeId,
-              assigneeName: task.assignee?.name ?? null,
+              assigneeIds: beforeIds,
+              assigneeName: task.assignments.map(a=>a.user.name).join(", ")||null,
               parentTaskId: task.parentTaskId,
               parentTaskTitle: task.parentTask?.title ?? null,
               priority: task.priority,
@@ -1424,8 +1527,8 @@ export class TaskService {
               title: updated.title,
               description: updated.description,
               workflowInstanceId: updated.workflowInstanceId,
-              assigneeId: updated.assigneeId,
-              assigneeName: updated.assignee?.name ?? null,
+              assigneeIds: assignmentIds(updated.assignments),
+              assigneeName: updated.assignments.map(a=>a.user.name).join(", ")||null,
               parentTaskId: updated.parentTaskId,
               parentTaskTitle: updated.parentTask?.title ?? null,
               priority: updated.priority,
@@ -1438,14 +1541,10 @@ export class TaskService {
         },
       });
 
-      if (
-        updated.assigneeId &&
-        updated.assigneeId !== task.assigneeId &&
-        updated.assigneeId !== actorId
-      ) {
+      for(const recipientId of addedIds)if(recipientId!==actorId&&await canReadAssignedTask(tx,recipientId,id)){
         await this.notificationService.create(
           {
-            recipientId: updated.assigneeId,
+            recipientId,
             type: "TASK_ASSIGNED",
             title: "Task ditugaskan kepada Anda",
             message: `Anda ditugaskan ke ${updated.taskCode} - ${updated.title}`,
@@ -1461,14 +1560,10 @@ export class TaskService {
         );
       }
 
-      if (
-        updated.status !== task.status &&
-        updated.assigneeId &&
-        updated.assigneeId !== actorId
-      ) {
+      if(updated.status!==task.status)for(const recipientId of assignmentIds(updated.assignments))if(recipientId!==actorId&&await canReadAssignedTask(tx,recipientId,id)){
         await this.notificationService.create(
           {
-            recipientId: updated.assigneeId,
+            recipientId,
             type: "TASK_STATUS_CHANGED",
             title: "Status task berubah",
             message: `${updated.taskCode} berubah dari ${task.status} menjadi ${updated.status}`,
@@ -1729,14 +1824,10 @@ export class TaskService {
         },
       });
 
-      if (
-        task.status !== source.status &&
-        task.assigneeId &&
-        task.assigneeId !== actorId
-      ) {
+      if(task.status!==source.status)for(const recipientId of assignmentIds(task.assignments))if(recipientId!==actorId&&await canReadAssignedTask(tx,recipientId,task.id)){
         await this.notificationService.create(
           {
-            recipientId: task.assigneeId,
+            recipientId,
             type: "TASK_STATUS_CHANGED",
             title: "Status task berubah",
             message: `${task.taskCode} berubah dari ${source.status} menjadi ${task.status}`,
