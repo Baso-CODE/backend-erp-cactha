@@ -1,3 +1,5 @@
+import {replaceTaskAssignments} from "./task-assignment-write";
+import { taskAssignmentSelect, taskAssignedTo } from './task-assignment-scope';
 import {AccessScope,Prisma,type TaskStatus,type Priority} from '@prisma/client';
 import {randomUUID} from 'node:crypto';
 import type {PrismaService} from '../../prisma/prisma.service';
@@ -15,10 +17,10 @@ async function access(tx:Prisma.TransactionClient,actor:string,permission:string
  const roles=await tx.userRole.findMany({where:{userId:actor,role:{isActive:true,permissions:{some:{permission:{code:permission}}}}},select:{role:{select:{permissions:{where:{permission:{code:permission}},select:{scope:true}}}}}});
  const scopes=roles.flatMap(r=>r.role.permissions.map(p=>p.scope));
  if(scopes.includes(AccessScope.ALL))return {};
- if(scopes.includes(AccessScope.TEAM)){const teams=await tx.teamMember.findMany({where:{userId:actor,team:{isActive:true}},select:{team:{select:{members:{select:{userId:true}}}}}});return {assigneeId:{in:[...new Set(teams.flatMap(t=>t.team.members.map(m=>m.userId)))]}};}
+ if(scopes.includes(AccessScope.TEAM)){const teams=await tx.teamMember.findMany({where:{userId:actor,team:{isActive:true}},select:{team:{select:{members:{select:{userId:true}}}}}});return taskAssignedTo(teams.flatMap(t=>t.team.members.map(m=>m.userId)));}
  if(scopes.includes(AccessScope.PROJECT))return {project:{projectManagerId:actor}};
  if(scopes.includes(AccessScope.CLIENT)||!scopes.includes(AccessScope.OWN))return null;
- return {assigneeId:actor};
+ return taskAssignedTo([actor]);
 }
 async function allowed(tx:Prisma.TransactionClient,actor:string,taskId:string,projectId:string,permission:string){const scope=await access(tx,actor,permission);return scope!==null&&!!await tx.task.findFirst({where:{AND:[{id:taskId,projectId},scope]},select:{id:true}});}
 async function assertAllowed(tx:Prisma.TransactionClient,actor:string,taskId:string,projectId:string,permission:string){if(!await allowed(tx,actor,taskId,projectId,permission))throw new ApiError('Automation permission denied.',403);}
@@ -32,16 +34,16 @@ async function record(tx:Prisma.TransactionClient,rule:Rule,env:Envelope,plan:Pl
 async function executeAction(tx:Prisma.TransactionClient,rule:Rule,env:Envelope,action:Action,chain:string[]){
  const actor=rule.ownerId!;const {taskId,projectId,id:eventId,rootEventId}=env.event;
  await assertAllowed(tx,actor,taskId,projectId,'task.read');await assertAllowed(tx,actor,taskId,projectId,'task.manage');
- const task=await tx.task.findUniqueOrThrow({where:{id:taskId},select:{id:true,projectId:true,status:true,priority:true,assigneeId:true,updatedAt:true,dueDate:true,project:{select:{projectManagerId:true}}}});
+ const task=await tx.task.findUniqueOrThrow({where:{id:taskId},select:{id:true,projectId:true,status:true,priority:true,assigneeId:true,updatedAt:true,dueDate:true,assignments:taskAssignmentSelect,project:{select:{projectManagerId:true}}}});
  if(task.projectId!==projectId)throw new ApiError('Automation task project changed.',409);
- const pm=task.project.projectManagerId;
+ const pm=task.project.projectManagerId;const members=task.assignments.map(a=>a.userId);
  switch(action.kind){
- case 'NOTIFY_ASSIGNEE':case 'NOTIFY_PROJECT_MANAGER':{const recipient=action.kind==='NOTIFY_ASSIGNEE'?task.assigneeId:pm;if(!recipient||!await allowed(tx,recipient,taskId,projectId,'task.read'))throw new ApiError('Automation recipient unavailable.',409);await notify(tx,recipient,taskId,projectId,rule.id,eventId,'SYSTEM',action.message);return;}
+ case 'NOTIFY_ASSIGNEE':case 'NOTIFY_PROJECT_MANAGER':{const recipients=action.kind==='NOTIFY_ASSIGNEE'?members:[pm];if(!recipients.length)throw new ApiError('Automation recipient unavailable.',409);for(const recipient of recipients)await notify(tx,recipient,taskId,projectId,rule.id,eventId,'SYSTEM',action.message);return;}
  case 'ADD_COMMENT':{
   await assertAllowed(tx,actor,taskId,projectId,'task.comment.create');
   const comment=await tx.taskComment.create({data:{taskId,userId:actor,comment:action.message,mentions:[],parentCommentId:null}});
   await tx.auditLog.create({data:{userId:actor,action:'COMMENT_CREATE',entity:'Task',entityId:taskId,details:{type:'TASK_AUTOMATION',ruleId:rule.id,eventId,commentId:comment.id}}});
-  for(const recipient of new Set([task.assigneeId,pm]))if(recipient!==actor)await notify(tx,recipient,taskId,projectId,rule.id,eventId,'TASK_COMMENTED','Komentar otomatis baru pada task.');return;
+  for(const recipient of new Set([...members,pm]))if(recipient!==actor)await notify(tx,recipient,taskId,projectId,rule.id,eventId,'TASK_COMMENTED','Komentar otomatis baru pada task.');return;
  }
  case 'CREATE_FROM_TEMPLATE':throw new ApiError('Template action is not enabled in TA3/TA4.',409);
  default:break;
@@ -56,17 +58,18 @@ async function executeAction(tx:Prisma.TransactionClient,rule:Rule,env:Envelope,
   const position=(last?.position??0)+1024;if(!Number.isFinite(position)||position<=(last?.position??0))throw new ApiError('Automation position invalid.',409);
   data={status:action.value as TaskStatus,position};statusChanged=true;
  }else if(action.kind==='ASSIGN_USER'||action.kind==='ASSIGN_PROJECT_MANAGER'){
-  const target=action.kind==='ASSIGN_USER'?action.userId:pm;if(task.assigneeId===target)return;
+  const target=action.kind==='ASSIGN_USER'?action.userId:pm;if(members.includes(target))return;if(members.length>1)throw new ApiError("Automation cannot replace multiple assignees.",409);
   await assertAllowed(tx,actor,taskId,projectId,'task.assign');
   if(!await access(tx,target,'task.read')||!await access(tx,target,'task.update'))throw new ApiError('Automation assignee ineligible.',403);
   data={assigneeId:target};assigneeChanged=true;
  }else{throw new ApiError('Unknown automation action.',400);}
  const capture=await beginAutomationCapture(tx,task);
- const updated=await tx.task.update({where:{id:taskId},data:{...data,updatedAt:new Date(Math.max(Date.now(),task.updatedAt.getTime()+1))},select:{assigneeId:true,status:true}});
+ if(assigneeChanged){const next=data.assigneeId;if(typeof next!=="string")throw new ApiError("Automation assignee unavailable.",409);await replaceTaskAssignments(tx,taskId,[next]);data={};}
+ const updated=assigneeChanged?await tx.task.findUniqueOrThrow({where:{id:taskId},select:{assigneeId:true,status:true,assignments:taskAssignmentSelect}}):await tx.task.update({where:{id:taskId},data:{...data,updatedAt:new Date(Math.max(Date.now(),task.updatedAt.getTime()+1))},select:{assigneeId:true,status:true,assignments:taskAssignmentSelect}});
  if(assigneeChanged&&updated.assigneeId){await assertAllowed(tx,updated.assigneeId,taskId,projectId,'task.read');await assertAllowed(tx,updated.assigneeId,taskId,projectId,'task.update');}
  await tx.auditLog.create({data:{userId:actor,action:'UPDATE',entity:'Task',entityId:taskId,details:{type:'TASK_AUTOMATION',ruleId:rule.id,eventId,action:action.kind}}});
  if(assigneeChanged&&updated.assigneeId!==actor)await notify(tx,updated.assigneeId,taskId,projectId,rule.id,eventId,'TASK_ASSIGNED','Task ditugaskan melalui automation.');
- if(statusChanged&&updated.assigneeId!==actor)await notify(tx,updated.assigneeId,taskId,projectId,rule.id,eventId,'TASK_STATUS_CHANGED','Status task berubah melalui automation.');
+ if(statusChanged)for(const member of updated.assignments)if(member.userId!==actor)await notify(tx,member.userId,taskId,projectId,rule.id,eventId,'TASK_STATUS_CHANGED','Status task berubah melalui automation.');
  await finishAutomationCapture(tx,taskId,actor,capture,{rootEventId,chain});
 }
 // TA3/4 manual development processor. All writes for one event, including ledger,

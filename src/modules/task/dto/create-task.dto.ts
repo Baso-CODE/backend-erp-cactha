@@ -1,6 +1,7 @@
 import { Priority, TaskStatus } from "@prisma/client";
 import { Type } from "class-transformer";
 import {
+  Allow,
   IsDate,
   IsEnum,
   IsOptional,
@@ -11,6 +12,9 @@ import {
 } from "class-validator";
 
 export class CreateTaskDTO {
+  @Allow()
+  assigneeIds?: string[];
+
   @IsOptional()
   @IsString()
   @MaxLength(10)

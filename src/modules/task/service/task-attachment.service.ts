@@ -1,3 +1,4 @@
+import { taskAssignedTo } from "./task-assignment-scope";
 import { AccessScope, Prisma } from "@prisma/client";
 import { injectable } from "tsyringe";
 
@@ -31,11 +32,7 @@ export class TaskAttachmentService {
         const teamMemberIds =
           await this.accessScopeService.getTeamMemberIds(actorId);
 
-        return {
-          assigneeId: {
-            in: teamMemberIds,
-          },
-        };
+        return taskAssignedTo(teamMemberIds);
       }
 
       case AccessScope.PROJECT:
@@ -46,9 +43,7 @@ export class TaskAttachmentService {
         };
 
       case AccessScope.OWN:
-        return {
-          assigneeId: actorId,
-        };
+        return taskAssignedTo([actorId]);
 
       case AccessScope.CLIENT:
       default:

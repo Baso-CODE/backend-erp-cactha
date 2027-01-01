@@ -2,7 +2,8 @@ import { AccessScope, Prisma } from "@prisma/client";
 import { ApiError } from "../../../utils/api-error";
 import { validMentionLabel, type Mention } from "./comment-mentions";
 
-type TaskAccess = { assigneeId: string | null; project: { projectManagerId: string | null } };
+import { assignmentIds, type AssignmentMembership } from "./task-assignment-scope";
+export type TaskAccess = { assignments: readonly AssignmentMembership[]; project: { projectManagerId: string | null } };
 // Match AccessScopeService precedence: ALL > TEAM > PROJECT > CLIENT > OWN.
 function hasScope(scope: AccessScope): Prisma.UserWhereInput {
   return { roles: { some: { role: { isActive: true, permissions: { some: { scope, permission: { code: "task.read" } } } } } } };
@@ -12,9 +13,10 @@ function notScopes(...scopes: AccessScope[]): Prisma.UserWhereInput[] {
 }
 export function mentionAccessWhere(task: TaskAccess): Prisma.UserWhereInput {
   const alternatives: Prisma.UserWhereInput[] = [hasScope(AccessScope.ALL)];
-  if (task.assigneeId) {
-    alternatives.push({ AND: [hasScope(AccessScope.TEAM), { teamMemberships: { some: { team: { isActive: true, members: { some: { userId: task.assigneeId } } } } } }] });
-    alternatives.push({ AND: [hasScope(AccessScope.OWN), ...notScopes(AccessScope.ALL, AccessScope.TEAM, AccessScope.PROJECT, AccessScope.CLIENT), { id: task.assigneeId }] });
+  const ids=assignmentIds(task.assignments);
+  if(ids.length){
+    alternatives.push({ AND: [hasScope(AccessScope.TEAM), { teamMemberships: { some: { team: { isActive: true, members: { some: { userId: {in:ids} } } } } } }] });
+    alternatives.push({ AND: [hasScope(AccessScope.OWN), ...notScopes(AccessScope.ALL, AccessScope.TEAM, AccessScope.PROJECT, AccessScope.CLIENT), { id: {in:ids} }] });
   }
   if (task.project.projectManagerId) alternatives.push({ AND: [hasScope(AccessScope.PROJECT), ...notScopes(AccessScope.ALL, AccessScope.TEAM), { id: task.project.projectManagerId }] });
   return { isActive: true, OR: alternatives };

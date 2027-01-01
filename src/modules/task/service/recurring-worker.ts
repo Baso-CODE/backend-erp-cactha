@@ -1,3 +1,4 @@
+import { taskAssignmentSelect } from "./task-assignment-scope";
 import { Prisma, TaskStatus } from "@prisma/client";
 import { ApiError } from "../../../utils/api-error";
 import type { PrismaService } from "../../prisma/prisma.service";
@@ -36,7 +37,7 @@ export async function executeRecurring(db:PrismaService,candidate:Candidate,now=
   const prior=last?.position??0,position=prior+1024;if(!Number.isFinite(position)||position<=prior)throw new ApiError("Posisi task perlu dinormalisasi.",409);
   const counter=await tx.counter.upsert({where:{key:"TASK"},update:{value:{increment:1}},create:{key:"TASK",value:1}});
   const config=template.config;
-  const task=await tx.task.create({data:{taskCode:`TASK-${String(counter.value).padStart(6,"0")}`,title:config.title,description:config.description||null,brief:normalizeBriefDocument(config.briefDocument).plain,referenceUrls:config.referenceUrls,...(config.briefDocument?{briefDocument:config.briefDocument as unknown as Prisma.InputJsonValue}:{}),projectId:draft.projectId,assigneeId:draft.assigneeId,priority:config.priority,status:TaskStatus.TODO,position,startDate:taskDate(occurrence.startDate),dueDate:taskDate(occurrence.dueDate)},include:{project:{select:{projectManagerId:true}}}});
+  const task=await tx.task.create({data:{taskCode:`TASK-${String(counter.value).padStart(6,"0")}`,title:config.title,description:config.description||null,brief:normalizeBriefDocument(config.briefDocument).plain,referenceUrls:config.referenceUrls,...(config.briefDocument?{briefDocument:config.briefDocument as unknown as Prisma.InputJsonValue}:{}),projectId:draft.projectId,assigneeId:draft.assigneeId,priority:config.priority,status:TaskStatus.TODO,position,startDate:taskDate(occurrence.startDate),dueDate:taskDate(occurrence.dueDate)},include:{project:{select:{projectManagerId:true}},assignments:taskAssignmentSelect}});
   if(config.checklist.length)await tx.taskChecklist.createMany({data:config.checklist.map((description,i)=>({taskId:task.id,description,position:i+1,isCompleted:false}))});
   const values=[...config.customValues,...(occurrence.publicationDate!==null&&publication?[{fieldId:publication.id,value:occurrence.publicationDate}]:[])];
   if(values.length)await writeCustomValues(tx,actorId,task,{expectedUpdatedAt:task.updatedAt.toISOString(),values});

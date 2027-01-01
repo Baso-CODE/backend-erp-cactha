@@ -1,5 +1,6 @@
 import {
   MAX_RULES,
+  sameSnapshotAssignees,
   normalizeEvent,
   uuid,
   type Event,
@@ -41,7 +42,7 @@ export function sameSnapshot(a: Snapshot, b: Snapshot) {
   if (
     a.status !== b.status ||
     a.priority !== b.priority ||
-    a.assigneeId !== b.assigneeId
+    !sameSnapshotAssignees(a,b)
   )
     return false;
   const keys = Object.keys(a.custom);

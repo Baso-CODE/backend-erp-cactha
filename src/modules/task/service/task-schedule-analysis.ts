@@ -9,7 +9,7 @@ export async function readScheduleAnalysis(db:PrismaService,actorId:string,proje
  if(typeof projectId!=='string'||!UUID.test(projectId))throw new ApiError('Pilih project yang valid.',400);
  return db.$transaction(async tx=>{
  const scope=await timelineReadScope(tx,actorId);const all=Object.keys(scope).length===0;
- if(!all&&(!scope.project||scope.assigneeId!==undefined))throw new ApiError('Analisis project membutuhkan akses baca seluruh project.',403);
+ if(!all&&(!scope.project||scope.assignments!==undefined))throw new ApiError('Analisis project membutuhkan akses baca seluruh project.',403);
  const project=await tx.project.findFirst({where:{id:projectId,...(!all?{projectManagerId:actorId}:{})},select:{id:true}});if(!project)throw new ApiError('Project tidak ditemukan atau tidak dapat diakses.',404);
  if(!await dependencyDatabaseReady(tx))return {available:false as const,reason:'DEPENDENCIES_UNAVAILABLE',conflicts:[],incomplete:[],tasks:[]};
  const tasks=await tx.task.findMany({where:{AND:[scope,{projectId}]},select:{id:true,taskCode:true,title:true,startDate:true,dueDate:true},take:501,orderBy:{id:'asc'}});

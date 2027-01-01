@@ -1,3 +1,4 @@
+import {snapshotAssigneeIds} from "./automation-contract";
 import {
   MAX_DEPTH,
   MAX_RULES,
@@ -35,7 +36,7 @@ function matches(c: Condition, e: Event): boolean {
     case "PRIORITY_IS":
       return e.after.priority === c.value;
     case "ASSIGNEE_IS":
-      return e.after.assigneeId === c.value;
+      return c.value===null?snapshotAssigneeIds(e.after).length===0:snapshotAssigneeIds(e.after).includes(c.value);
     case "CUSTOM_FIELD_IS":
       return (
         Object.prototype.hasOwnProperty.call(e.after.custom, c.fieldId) &&
@@ -75,7 +76,7 @@ function plan(r: Rule, e: Event): Plan {
     (a) =>
       !(a.kind === "SET_STATUS" && a.value === e.after.status) &&
       !(a.kind === "SET_PRIORITY" && a.value === e.after.priority) &&
-      !(a.kind === "ASSIGN_USER" && a.userId === e.after.assigneeId),
+      !(a.kind === "ASSIGN_USER" && snapshotAssigneeIds(e.after).includes(a.userId)),
   );
   if (!actions.length) return skip("NO_EFFECT");
   return {

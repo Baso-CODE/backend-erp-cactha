@@ -150,6 +150,13 @@ export class TaskController {
     }
   };
 
+  duplicate = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data=await this.taskService.duplicate((req as any).user.id,getStringParam(req.params.id),req.body);
+      return res.status(201).json({success:true,message:"Task berhasil diduplikasi",data});
+    } catch(error){next(error);}
+  };
+
   create = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const actorId = (req as any).user.id;

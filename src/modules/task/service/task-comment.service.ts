@@ -1,3 +1,5 @@
+import {canReadAssignedTask} from "./task-assignment-write";
+import { taskAssignedTo, taskAssignmentSelect, assignmentIds } from "./task-assignment-scope";
 import { AccessScope, Prisma } from "@prisma/client";
 import { inject, injectable } from "tsyringe";
 
@@ -52,11 +54,7 @@ export class TaskCommentService {
         const teamMemberIds =
           await this.accessScopeService.getTeamMemberIds(actorId);
 
-        return {
-          assigneeId: {
-            in: teamMemberIds,
-          },
-        };
+        return taskAssignedTo(teamMemberIds);
       }
 
       case AccessScope.PROJECT:
@@ -67,9 +65,7 @@ export class TaskCommentService {
         };
 
       case AccessScope.OWN:
-        return {
-          assigneeId: actorId,
-        };
+        return taskAssignedTo([actorId]);
 
       case AccessScope.CLIENT:
       default:
@@ -97,7 +93,7 @@ export class TaskCommentService {
         taskCode: true,
         title: true,
         projectId: true,
-        assigneeId: true,
+        assignments: taskAssignmentSelect,
         project: {
           select: {
             projectManagerId: true,
@@ -131,7 +127,7 @@ export class TaskCommentService {
           select: {
             id: true,
             projectId: true,
-            assigneeId: true,
+            assignments: taskAssignmentSelect,
             project: {
               select: {
                 projectManagerId: true,
@@ -227,7 +223,7 @@ export class TaskCommentService {
         assertReplyParent(parent, taskId);
       }
       if (mentions.length) {
-        const currentTask = await tx.task.findUnique({ where: { id: taskId }, select: { assigneeId: true, project: { select: { projectManagerId: true } } } });
+        const currentTask = await tx.task.findUnique({ where: { id: taskId }, select: { assignments: taskAssignmentSelect, project: { select: { projectManagerId: true } } } });
         if (!currentTask) throw new ApiError("Task tidak ditemukan.", 404);
         await assertMentionTargets(tx, currentTask, [], mentions);
       }
@@ -259,10 +255,9 @@ export class TaskCommentService {
       });
 
       const recipients = new Set<string>();
+      const live=await tx.task.findUniqueOrThrow({where:{id:taskId},select:{assignments:taskAssignmentSelect}});
 
-      if (task.assigneeId && task.assigneeId !== actorId) {
-        recipients.add(task.assigneeId);
-      }
+      for(const userId of assignmentIds(live.assignments))if(userId!==actorId)recipients.add(userId);
 
       if (
         task.project.projectManagerId &&
@@ -273,6 +268,7 @@ export class TaskCommentService {
 
       const mentionIds = newMentionIds([], mentions, actorId);
       for (const { userId: recipientId, mentioned } of mergeMentionRecipients([...recipients], mentionIds, actorId)) {
+        if(!await canReadAssignedTask(tx,recipientId,task.id))continue;
         if (mentioned) {
           await this.notifyMention(tx, { userId: recipientId, actorId, authorName: comment.user.name, taskId: task.id, taskCode: task.taskCode, taskTitle: task.title, projectId: task.projectId, commentId: comment.id, parentCommentId: comment.parentCommentId });
           continue;
@@ -316,7 +312,7 @@ export class TaskCommentService {
       const previous = readMentions(existing.comment, existing.mentions);
       // Legacy clients preserve metadata on no-op edits, otherwise clear stale offsets.
       const mentions = dto.mentions === undefined ? (existing.comment === text ? previous : []) : this.normalizeMentions(dto.comment, dto.mentions);
-      const currentTask = await tx.task.findUnique({ where: { id: existing.taskId }, select: { id: true, taskCode: true, title: true, projectId: true, assigneeId: true, project: { select: { projectManagerId: true } } } });
+      const currentTask = await tx.task.findUnique({ where: { id: existing.taskId }, select: { id: true, taskCode: true, title: true, projectId: true, assignments: taskAssignmentSelect, project: { select: { projectManagerId: true } } } });
       if (!currentTask) throw new ApiError("Task tidak ditemukan.", 404);
       await assertMentionTargets(tx, currentTask, previous, mentions);
       const comment = await tx.taskComment.update({

@@ -62,11 +62,7 @@ export class RbacService {
           },
           _count: {
             select: {
-              assignedTasks: {
-                where: {
-                  status: "COMPLETED",
-                },
-              },
+              taskAssignments: {where:{task:{status:"COMPLETED"}}},
             },
           },
         },
@@ -78,7 +74,8 @@ export class RbacService {
     return {
       data: users.map((user) => ({
         ...user,
-        tasksCompleted: user._count.assignedTasks,
+        _count:{assignedTasks:user._count.taskAssignments},
+        tasksCompleted: user._count.taskAssignments,
       })),
 
       meta: {
@@ -117,7 +114,7 @@ export class RbacService {
             leadsManaged: true,
             clientsManaged: true,
             projectsManaged: true,
-            assignedTasks: true,
+            taskAssignments: true,
           },
         },
       },
@@ -127,7 +124,7 @@ export class RbacService {
       throw new Error("User tidak ditemukan.");
     }
 
-    return user;
+    return {...user,_count:{leadsManaged:user._count.leadsManaged,clientsManaged:user._count.clientsManaged,projectsManaged:user._count.projectsManaged,assignedTasks:user._count.taskAssignments}};
   }
 
   async createUser(data: CreateUserDTO, actorId: string) {
@@ -175,6 +172,7 @@ export class RbacService {
       const actor=await lockAdmin(tx,actorId,"admin.user.delete");
       const existing=await managedTarget(tx,actorId,id,actor);
       await protectOwner(tx,existing,false,[]);
+      if(await tx.taskAssignment.count({where:{userId:id}}))throw new ApiError("Lepaskan penugasan task sebelum menghapus user. Anda dapat menonaktifkan user.",409);
       await tx.user.delete({where:{id}});
       await tx.auditLog.create({data:{userId:actorId,action:"DELETE",entity:"User",entityId:id,details:{name:existing.name,email:existing.email,roles:existing.roles.map(r=>({id:r.role.id,code:r.role.code,name:r.role.name}))}}});
       return {message:`User "${existing.name}" berhasil dihapus.`};

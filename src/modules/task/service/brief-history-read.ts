@@ -1,3 +1,4 @@
+import { taskAssignedTo } from "./task-assignment-scope";
 import { AccessScope, Prisma } from "@prisma/client";
 import { ApiError } from "../../../utils/api-error";
 import type { PrismaService } from "../../prisma/prisma.service";
@@ -18,11 +19,11 @@ export async function readScope(tx: Prisma.TransactionClient, actorId: string, p
   if (scopes.includes(AccessScope.ALL)) return {};
   if (scopes.includes(AccessScope.TEAM)) {
     const teams = await tx.teamMember.findMany({ where: { userId: actorId, team: { isActive: true } }, select: { team: { select: { members: { select: { userId: true } } } } } });
-    return { assigneeId: { in: [...new Set(teams.flatMap(t => t.team.members.map(m => m.userId)))] } };
+    return taskAssignedTo(teams.flatMap(t => t.team.members.map(m => m.userId)));
   }
   if (scopes.includes(AccessScope.PROJECT)) return { project: { projectManagerId: actorId } };
   if (scopes.includes(AccessScope.CLIENT) || !scopes.includes(AccessScope.OWN)) throw new ApiError("Permission brief history tidak tersedia.", 403);
-  return { assigneeId: actorId };
+  return taskAssignedTo([actorId]);
 }
 async function readTask<T>(db: PrismaService, actorId: string, taskId: string, fn: (tx: Prisma.TransactionClient) => Promise<T>) {
   return db.$transaction(async tx => {

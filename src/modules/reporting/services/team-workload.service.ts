@@ -1,3 +1,4 @@
+import { taskAssignedTo, taskUnassigned, visibleAssignmentIds, taskAssignmentWithUserSelect } from "../../task/service/task-assignment-scope";
 import { AccessScope, Priority, Prisma, TaskStatus } from "@prisma/client";
 import { injectable } from "tsyringe";
 import { AccessScopeService } from "../../../helpers/access-scope.service";
@@ -69,15 +70,13 @@ export class TeamWorkloadService {
         return {};
 
       case AccessScope.OWN:
-        return { assigneeId: actorId };
+        return taskAssignedTo([actorId]);
 
       case AccessScope.TEAM: {
         const memberIds =
           await this.accessScopeService.getTeamMemberIds(actorId);
 
-        return {
-          assigneeId: { in: memberIds },
-        };
+        return taskAssignedTo(memberIds);
       }
 
       case AccessScope.PROJECT:
@@ -105,11 +104,16 @@ export class TeamWorkloadService {
       AND: [
         access,
         ...(query.projectId ? [{ projectId: query.projectId }] : []),
-        ...(query.assigneeId ? [{ assigneeId: query.assigneeId }] : []),
+        ...(query.assigneeId ? [taskAssignedTo([query.assigneeId])] : []),
       ],
     };
   }
 
+  private async memberWhere(query:QueryTeamWorkloadDTO,actorId:string):Promise<Prisma.TaskAssignmentWhereInput>{
+    const ids=visibleAssignmentIds(await this.getAccessWhere(actorId));
+    if(query.assigneeId)return {userId:{in:ids===null||ids.includes(query.assigneeId)?[query.assigneeId]:[]}};
+    return ids===null?{}:{userId:{in:ids}};
+  }
   private getIssueFilters(today: Date) {
     const dueSoonExclusive = addUtcDays(today, 8);
 
@@ -179,15 +183,11 @@ export class TeamWorkloadService {
       }),
       this.prisma.task.count({
         where: {
-          AND: [where, { assigneeId: null }],
+          AND: [where, taskUnassigned()],
         },
       }),
-      this.prisma.task.groupBy({
-        by: ["assigneeId"],
-        where: {
-          AND: [where, { assigneeId: { not: null } }],
-        },
-        _count: { _all: true },
+      this.prisma.taskAssignment.groupBy({
+        by:["userId"],where:{task:where,...await this.memberWhere(query,actorId)},_count:{_all:true},
       }),
       this.prisma.task.groupBy({
         by: ["projectId"],
@@ -244,154 +244,27 @@ export class TeamWorkloadService {
     const today = getTodayUtc();
     const issues = this.getIssueFilters(today);
 
-    const assignedWhere: Prisma.TaskWhereInput = {
-      AND: [where, { assigneeId: { not: null } }],
-    };
-
-    const [allGroups, activeGroups] = await Promise.all([
-      this.prisma.task.groupBy({
-        by: ["assigneeId"],
-        where: assignedWhere,
-        _count: { _all: true },
-      }),
-      this.prisma.task.groupBy({
-        by: ["assigneeId"],
-        where: {
-          AND: [assignedWhere, { status: { not: TaskStatus.COMPLETED } }],
-        },
-        _count: { _all: true },
-      }),
+    const memberWhere=await this.memberWhere(query,actorId);
+    const active:Prisma.TaskWhereInput={status:{not:TaskStatus.COMPLETED}};
+    const grouped=(filter:Prisma.TaskWhereInput,ids?:string[])=>this.prisma.taskAssignment.groupBy({by:["userId"],where:{AND:[memberWhere,{task:{AND:[where,filter]}},...(ids?[{userId:{in:ids}}]:[])]},_count:{_all:true}});
+    const assignedWhere:Prisma.TaskWhereInput={AND:[where,{assignments:{some:memberWhere}}]};
+    const [allGroups,activeGroups,totalAssignedTasks,totalActiveTasks]=await Promise.all([
+      grouped({}),grouped(active),this.prisma.task.count({where:assignedWhere}),this.prisma.task.count({where:{AND:[assignedWhere,active]}}),
     ]);
-
-    const activeMap = new Map(
-      activeGroups
-        .filter((item) => item.assigneeId !== null)
-        .map((item) => [item.assigneeId as string, item._count._all]),
-    );
-
-    const ranking = allGroups
-      .filter(
-        (item): item is typeof item & { assigneeId: string } =>
-          item.assigneeId !== null,
-      )
-      .map((item) => ({
-        id: item.assigneeId,
-        totalTasks: item._count._all,
-        activeTasks: activeMap.get(item.assigneeId) ?? 0,
-      }))
-      .sort(
-        (a, b) =>
-          b.activeTasks - a.activeTasks ||
-          b.totalTasks - a.totalTasks ||
-          a.id.localeCompare(b.id),
-      );
-
-    const total = ranking.length;
-    const selected = ranking.slice((page - 1) * limit, page * limit);
-    const ids = selected.map((item) => item.id);
-
-    const totalAssignedTasks = ranking.reduce(
-      (sum, item) => sum + item.totalTasks,
-      0,
-    );
-    const totalActiveTasks = ranking.reduce(
-      (sum, item) => sum + item.activeTasks,
-      0,
-    );
-
-    if (!ids.length) {
-      return {
-        asOfDate: today.toISOString().slice(0, 10),
-        timezone: "UTC",
-        filters: {
-          projectId: query.projectId ?? null,
-          assigneeId: query.assigneeId ?? null,
-        },
-        sort: "ACTIVE_TASKS_DESC",
-        summary: {
-          totalAssignees: total,
-          totalAssignedTasks,
-          totalActiveTasks,
-        },
-        data: [],
-        meta: pagination(page, limit, total),
-      };
-    }
-
-    const pageWhere: Prisma.TaskWhereInput = {
-      AND: [assignedWhere, { assigneeId: { in: ids } }],
-    };
-
-    const [users, statusGroups, priorityGroups, overdueGroups, dueSoonGroups] =
-      await Promise.all([
-        this.prisma.user.findMany({
-          where: { id: { in: ids } },
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            isActive: true,
-          },
-        }),
-        this.prisma.task.groupBy({
-          by: ["assigneeId", "status"],
-          where: pageWhere,
-          _count: { _all: true },
-        }),
-        this.prisma.task.groupBy({
-          by: ["assigneeId", "priority"],
-          where: pageWhere,
-          _count: { _all: true },
-        }),
-        this.prisma.task.groupBy({
-          by: ["assigneeId"],
-          where: {
-            AND: [pageWhere, issues.overdue],
-          },
-          _count: { _all: true },
-        }),
-        this.prisma.task.groupBy({
-          by: ["assigneeId"],
-          where: {
-            AND: [pageWhere, issues.dueSoon],
-          },
-          _count: { _all: true },
-        }),
-      ]);
-
-    const userMap = new Map(users.map((user) => [user.id, user]));
-    const statusMap = new Map<string, StatusCounts>();
-    const priorityMap = new Map<string, PriorityCounts>();
-
-    for (const item of statusGroups) {
-      if (!item.assigneeId) continue;
-      const counts = statusMap.get(item.assigneeId) ?? EMPTY_STATUS_COUNTS();
-
-      counts[item.status] = item._count._all;
-      statusMap.set(item.assigneeId, counts);
-    }
-
-    for (const item of priorityGroups) {
-      if (!item.assigneeId) continue;
-      const counts =
-        priorityMap.get(item.assigneeId) ?? EMPTY_PRIORITY_COUNTS();
-
-      counts[item.priority] = item._count._all;
-      priorityMap.set(item.assigneeId, counts);
-    }
-
-    const overdueMap = new Map(
-      overdueGroups
-        .filter((item) => item.assigneeId !== null)
-        .map((item) => [item.assigneeId as string, item._count._all]),
-    );
-
-    const dueSoonMap = new Map(
-      dueSoonGroups
-        .filter((item) => item.assigneeId !== null)
-        .map((item) => [item.assigneeId as string, item._count._all]),
-    );
-
+    const activeMap=new Map(activeGroups.map(g=>[g.userId,g._count._all]));
+    const ranking=allGroups.map(g=>({id:g.userId,totalTasks:g._count._all,activeTasks:activeMap.get(g.userId)??0})).sort((a,b)=>b.activeTasks-a.activeTasks||b.totalTasks-a.totalTasks||a.id.localeCompare(b.id));
+    const total=ranking.length,selected=ranking.slice((page-1)*limit,page*limit),ids=selected.map(i=>i.id);
+    const [users,overdueGroups,dueSoonGroups]=await Promise.all([
+      this.prisma.user.findMany({where:{id:{in:ids}},select:{id:true,name:true,email:true,isActive:true}}),grouped(issues.overdue,ids),grouped(issues.dueSoon,ids)
+    ]);
+    const statusMap=new Map<string,StatusCounts>(),priorityMap=new Map<string,PriorityCounts>();
+    await Promise.all([
+      ...Object.values(TaskStatus).map(async status=>{for(const g of await grouped({status},ids)){const counts=statusMap.get(g.userId)??EMPTY_STATUS_COUNTS();counts[status]=g._count._all;statusMap.set(g.userId,counts);}}),
+      ...Object.values(Priority).map(async priority=>{for(const g of await grouped({priority},ids)){const counts=priorityMap.get(g.userId)??EMPTY_PRIORITY_COUNTS();counts[priority]=g._count._all;priorityMap.set(g.userId,counts);}}),
+    ]);
+    const userMap=new Map(users.map(u=>[u.id,u]));
+    const overdueMap=new Map(overdueGroups.map(g=>[g.userId,g._count._all]));
+    const dueSoonMap=new Map(dueSoonGroups.map(g=>[g.userId,g._count._all]));
     const data = selected.map((item, index) => {
       const statuses = statusMap.get(item.id) ?? EMPTY_STATUS_COUNTS();
       const priorities = priorityMap.get(item.id) ?? EMPTY_PRIORITY_COUNTS();
@@ -503,6 +376,7 @@ export class TeamWorkloadService {
               name: true,
             },
           },
+          assignments: taskAssignmentWithUserSelect,
           assignee: {
             select: {
               id: true,

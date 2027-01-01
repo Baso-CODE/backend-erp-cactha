@@ -1,3 +1,4 @@
+import {sameSnapshotAssignees} from "./automation-contract";
 import {randomUUID} from 'node:crypto';
 import {Prisma} from '@prisma/client';
 import {normalizeRule,normalizeEvent,MAX_RULES,MAX_DEPTH,type Rule,type Snapshot,type Kind,type Scalar} from './automation-contract';
@@ -18,7 +19,8 @@ export async function automationSnapshot(tx:Prisma.TransactionClient,task:TaskSh
  for(const f of catalog)custom[f.id]=null;
  const values=await tx.taskCustomFieldValue.findMany({where:{taskId:task.id,fieldId:{in:Object.keys(custom)}},select:{fieldId:true,value:true}});
  for(const v of values){if(validScalar(v.value))custom[v.fieldId]=v.value;else delete custom[v.fieldId];}}
- return {status:task.status,priority:task.priority,assigneeId:task.assigneeId,custom};
+ const members=await tx.taskAssignment.findMany({where:{taskId:task.id},select:{userId:true},orderBy:{userId:"asc"}});
+ return {status:task.status,priority:task.priority,assigneeId:task.assigneeId,assigneeIds:members.map(a=>a.userId),custom};
 }
 export type Capture={rules:Rule[];fields:string[];before:Snapshot};
 export async function beginAutomationCapture(tx:Prisma.TransactionClient,task:TaskShape):Promise<Capture|null>{
@@ -39,7 +41,7 @@ export async function captureAutomationCreated(tx:Prisma.TransactionClient,taskI
 export async function finishAutomationCapture(tx:Prisma.TransactionClient,taskId:string,actorId:string,capture:Capture|null,lineage?:Lineage){
  if(!capture)return;const task=await currentAutomationTask(tx,taskId);if(capture.rules.some(r=>r.projectId!==task.projectId))throw Error('Cross-project capture');const after=await automationSnapshot(tx,task,capture.fields),before=capture.before;
  if(before.status!==after.status)await emit(tx,task,capture.rules,'STATUS_CHANGED',before,after,actorId,lineage);
- if(before.assigneeId!==after.assigneeId)await emit(tx,task,capture.rules,'ASSIGNEE_CHANGED',before,after,actorId,lineage);
+ if(!sameSnapshotAssignees(before,after))await emit(tx,task,capture.rules,'ASSIGNEE_CHANGED',before,after,actorId,lineage);
  for(const fieldId of changedFields(before,after))await emit(tx,task,capture.rules,'CUSTOM_FIELD_CHANGED',before,after,actorId,lineage,fieldId);
  if(before.status!=='COMPLETED'&&after.status==='COMPLETED'&&capture.rules.some(r=>r.trigger.kind==='DEPENDENCIES_COMPLETED')){
   const edges=await tx.taskDependency.findMany({where:{kind:'BLOCKS',sourceTaskId:task.id,targetTask:{projectId:task.projectId,status:{not:'COMPLETED'}}},select:{targetTaskId:true},take:101});if(edges.length>100)throw Error('Dependency fan-out exceeded');

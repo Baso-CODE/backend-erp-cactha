@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { ApiError } from "../../../utils/api-error";
 import { PrismaService } from "../../prisma/prisma.service";
-import { mentionAccessWhere } from "./task-mention-access";
+import { mentionAccessWhere, type TaskAccess } from "./task-mention-access";
 import { refreshOptionSortKeys } from "./sort-key";
 import { fieldName, fieldType, id, indexValue, normalizeValue, object, parseOptions, readOptions, version, checkPlatformCategories, type Field, type Value } from "./custom-field-contract";
 
@@ -37,12 +37,12 @@ export async function writeCustomField(db:PrismaService,actorId:string,raw:unkno
   return field;
  });
 }
-export async function customFieldPeople(db:PrismaService,task:{assigneeId:string|null;project:{projectManagerId:string|null}},raw:unknown){
+export async function customFieldPeople(db:PrismaService,task:TaskAccess,raw:unknown){
  if(raw!==undefined&&(typeof raw!=="string"||raw.length>100))throw new ApiError("Pencarian tidak valid.",400);
  const q=typeof raw==="string"?raw.trim():"";
  return db.user.findMany({where:{AND:[mentionAccessWhere(task),...(q?[{OR:[{name:{contains:q,mode:"insensitive" as const}},{email:{contains:q,mode:"insensitive" as const}}]}]:[])]},select:{id:true,name:true,email:true},orderBy:[{name:"asc"},{id:"asc"}],take:20});
 }
-export async function writeCustomValues(tx:Prisma.TransactionClient,actorId:string,task:{id:string;updatedAt:Date;assigneeId:string|null;project:{projectManagerId:string|null}},raw:unknown){
+export async function writeCustomValues(tx:Prisma.TransactionClient,actorId:string,task:TaskAccess&{id:string;updatedAt:Date},raw:unknown){
  const input=validate(()=>object(raw));if(validate(()=>version(input.expectedUpdatedAt))!==task.updatedAt.getTime())throw new ApiError("Task telah berubah. Muat ulang.",409);
  if(!Array.isArray(input.values)||!input.values.length||input.values.length>100)throw new ApiError("Perubahan harus berisi 1–100 field.",400);
  const changes=validate(()=> (input.values as unknown[]).map(rawValue=>{const item=object(rawValue);if(!Object.prototype.hasOwnProperty.call(item,"value"))throw new Error("Value wajib diisi.");return {fieldId:id(item.fieldId),value:item.value};}));
